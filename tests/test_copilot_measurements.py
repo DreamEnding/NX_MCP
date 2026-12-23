@@ -24,6 +24,7 @@ def test_copilot_measurements(tmp_path):
             "/codepage:65001",
             f"/out:{exe}",
             root / "nx_gui_bridge/PanelMeasurement.cs",
+            root / "nx_gui_bridge/PlatePlan.cs",
             root / "tests/panel_measurement_harness.cs",
         ],
         timeout=30,

@@ -19,6 +19,10 @@ namespace NxMcp.GuiBridge
         private readonly CheckBox errors = new CheckBox();
         private readonly Button refresh = new Button();
         private readonly Button measure = new Button();
+        private readonly Button compare = new Button();
+        private readonly Button plate = new Button();
+        private readonly PlateForm plateForm = new PlateForm();
+        private readonly TargetCheck check = new TargetCheck();
         private readonly Label result = new Label();
         private const string MeasureHint = "单个实体测尺寸和体积，两个实体测最小距离。";
         private string selectionKey;
@@ -87,8 +91,8 @@ namespace NxMcp.GuiBridge
             ShowInTaskbar = false;
             Font = SystemFonts.MessageBoxFont;
             int line = Math.Max(20, Font.Height);
-            MinimumSize = new Size(Math.Max(440, 21 * line), 18 * line);
-            ClientSize = new Size(Math.Max(500, 26 * line), 25 * line);
+            MinimumSize = new Size(Math.Max(540, 26 * line), 23 * line + 100);
+            ClientSize = new Size(Math.Max(560, 28 * line), 26 * line + 70);
             Padding = new Padding(15);
             BackColor = Color.FromArgb(242, 246, 249);
             ForeColor = Color.FromArgb(27, 49, 67);
@@ -108,7 +112,18 @@ namespace NxMcp.GuiBridge
             refresh.Width = TextRenderer.MeasureText(refresh.Text, Font).Width + 30;
             refresh.Enabled = false;
             refresh.Click += delegate { countedRevision = -1; timer.Start(); RefreshPanel(null, EventArgs.Empty); };
-            heading.Controls.AddRange(new Control[] { part, refresh });
+            plate.Text = "矩形底板";
+            plate.Dock = DockStyle.Right;
+            plate.Width = refresh.Width;
+            plate.Enabled = false;
+            plate.Click += delegate {
+                check.Visible = false;
+                compare.Text = "核对目标";
+                plateForm.Visible = !plateForm.Visible;
+                plate.Text = plateForm.Visible ? "调用记录" : "矩形底板";
+            };
+            plateForm.Execute = ExecutePlate;
+            heading.Controls.AddRange(new Control[] { part, plate, refresh });
             summary.Dock = selection.Dock = DockStyle.Top;
             summary.Height = selection.Height = line + 10;
             summary.TextAlign = selection.TextAlign = ContentAlignment.MiddleLeft;
@@ -124,7 +139,20 @@ namespace NxMcp.GuiBridge
             result.TextAlign = ContentAlignment.MiddleLeft;
             result.ForeColor = Color.DarkSlateGray;
             inspection.Controls.AddRange(new Control[] { result, measure });
-            model.Controls.AddRange(new Control[] { inspection, selection, summary, heading });
+            var selected = new Panel { Dock = DockStyle.Top, Height = line + 12 };
+            selection.Dock = DockStyle.Fill;
+            compare.Text = "核对目标";
+            compare.Enabled = false;
+            compare.Width = refresh.Width;
+            compare.Dock = DockStyle.Right;
+            compare.Click += delegate {
+                plateForm.Visible = false;
+                plate.Text = "矩形底板";
+                check.Visible = !check.Visible;
+                compare.Text = check.Visible ? "调用记录" : "核对目标";
+            };
+            selected.Controls.AddRange(new Control[] { selection, compare });
+            model.Controls.AddRange(new Control[] { inspection, selected, summary, heading });
 
             var tools = new Panel { Dock = DockStyle.Top, Height = line + 24 };
             var title = new Label { Text = "外部 MCP  ·  最近 30 次调用", Dock = DockStyle.Fill,
@@ -151,8 +179,28 @@ namespace NxMcp.GuiBridge
             empty.TextAlign = ContentAlignment.MiddleCenter;
             empty.BackColor = Color.White;
             empty.ForeColor = Color.SlateGray;
-            Controls.AddRange(new Control[] { empty, calls, tools, model, status });
+            var history = new Panel { Dock = DockStyle.Fill };
+            history.Controls.AddRange(new Control[] { empty, calls, tools });
+            Controls.AddRange(new Control[] { plateForm, check, history, model, status });
             timer.Tick += RefreshPanel;
+        }
+
+        private string ExecutePlate(PlatePlan plan, bool undo)
+        {
+            var dispatcher = BridgeHost.Dispatcher;
+            if (refreshing || dispatcher == null || !plate.Enabled)
+                throw new InvalidOperationException("请等待 NX 就绪。");
+            refreshing = true;
+            try
+            {
+                return dispatcher.RunPlate(countedPart, plan, undo);
+            }
+            finally
+            {
+                refreshing = false;
+                countedRevision = -1;
+                if (!IsDisposed) RefreshPanel(null, EventArgs.Empty);
+            }
         }
 
         private static string Phase(string phase)
@@ -201,15 +249,25 @@ namespace NxMcp.GuiBridge
             while (calls.Items.Count > rows.Length) calls.Items.RemoveAt(calls.Items.Count - 1);
         }
 
+        private void ClearReading()
+        {
+            compare.Enabled = false;
+            compare.Text = "核对目标";
+            check.Visible = false;
+            measure.Text = "测量";
+        }
+
         private void Unavailable(string message)
         {
             status.ForeColor = Color.DarkSlateGray;
             status.Text = message;
             part.Text = summary.Text = selection.Text = "";
-            measure.Text = "测量";
+            ClearReading();
             result.Text = string.Empty;
             measure.Enabled = false;
             refresh.Enabled = false;
+            plate.Enabled = false;
+            plateForm.Enabled = false;
             countedPart = NXOpen.Tag.Null;
         }
 
@@ -230,9 +288,11 @@ namespace NxMcp.GuiBridge
             string units = work.PartUnits == BasePart.Units.Millimeters ? "mm" :
                 work.PartUnits == BasePart.Units.Inches ? "inch" : "单位未知";
             part.Text = work.Leaf + "  ·  " + units;
+            plate.Enabled = plateForm.Enabled = units == "mm";
+            plateForm.SetContext(work.Tag, revision, work.Leaf);
             if (countedPart != work.Tag || countedRevision != revision)
             {
-                measure.Text = "测量";
+                ClearReading();
                 result.Text = MeasureHint;
                 int solids = 0;
                 foreach (Body body in work.Bodies) if (body.IsSolidBody) solids++;
@@ -250,7 +310,7 @@ namespace NxMcp.GuiBridge
             if (selectionKey != key)
             {
                 selectionKey = key;
-                measure.Text = "测量";
+                ClearReading();
                 result.Text = MeasureHint;
             }
             string kind = count == 1 && first != null ? "  ·  " + first.GetType().Name : "";
@@ -261,11 +321,19 @@ namespace NxMcp.GuiBridge
             if (count == 2) bodies[1] = second as Body;
             try
             {
-                result.Text = PanelMeasurement.Read(work, bodies);
+                double[] values;
+                result.Text = PanelMeasurement.Read(work, bodies, out values);
+                if (values == null) ClearReading();
+                else
+                {
+                    check.SetReading(values, units, !compare.Enabled);
+                    compare.Enabled = true;
+                }
                 measure.Text = "重新测量\n" + DateTime.Now.ToString("HH:mm:ss");
             }
             catch (NXException error)
             {
+                ClearReading();
                 result.Text = "NX 测量失败，错误码 " + error.ErrorCode;
                 BridgeHost.Log("Copilot measurement: " + error.ErrorCode);
             }

@@ -49,9 +49,9 @@ NX loads an unsigned add-in only with an NX Open .NET author license
 (`dotnet_author`). Otherwise, sign the DLL with NX's `SignDotNet.exe`. Build
 to a local folder: NX locks the DLL while it is loaded.
 
-## Optional Copilot monitor (prototype)
+## Optional Copilot panel
 
-Build the read-only, NX-owned WinForms tool window with PowerShell 7:
+Build the NX-owned WinForms tool window with PowerShell 7:
 
 ```powershell
 ./nx_gui_bridge/build.ps1 -NxRoot $env:UGII_BASE_DIR -Copilot
@@ -65,6 +65,13 @@ and `nx_mcp_copilot.men` together in the custom directory's `startup` folder.
 Use **Help > NX MCP Copilot** to reopen the window in that configuration.
 Closing the window leaves the bridge running.
 
+For **底板对话**, keep the generated `assistant/` directory beside the
+DLL. The optional build copies the standalone Python worker there and records
+the build machine's Python path in `assistant/python.txt` when available.
+On another machine, set `NX_MCP_COPILOT_PYTHON` to the absolute path of a
+trusted Python 3.10+ interpreter before starting NX. This overrides the
+path file. The manual form works without the worker.
+
 The Chinese-language monitor shows the work part, native units, current NX
 selection count and the object type for a single selection. These are
 read-only UI details. Selection does not grant access to objects through MCP.
@@ -72,6 +79,93 @@ The model summary counts solid bodies, features and sketches in the work
 part and displays the local time of the count. It refreshes on part changes
 and after modeling calls. After manual NX edits, click **刷新统计** to
 recount. Large collections are not enumerated on every timer tick.
+
+### Create a rectangular plate
+
+**矩形底板** is an opt-in modeling workflow in the Copilot build. It writes
+to the work part only after confirmation. It adds no remote MCP commands.
+
+1. Open a disposable, standalone millimeter part inside the configured
+   workspace. It must be the displayed work part with no bodies, sketches,
+   active sketch or outstanding MCP undo marks. Align the WCS with the
+   absolute frame.
+2. Choose **矩形底板**, enter positive X length, Y width and Z thickness
+   in mm using a decimal point, then choose **预览方案**. This shows the
+   part name, dimensions and expected volume. Editing any field requires
+   another preview.
+3. Choose **确认创建底板** to draw a rectangle centered on the XY origin,
+   finish its sketch and extrude along +Z. The panel checks the sole solid's
+   bounding-box minimum and extents within 0.000001 mm and volume within
+   0.001 mm³. These are prototype checks for a rectangular solid. A failed
+   operation or check triggers rollback. The workflow does not save the part.
+4. **撤销本次底板** returns to the single NX undo mark before the sketch.
+   This action is separate from the remote `nx_undo` history. Use it before
+   other edits. Changing parts, modifying the model through the bridge or
+   exporting STEP via MCP resets the panel's undo action. The workflow also
+   checks the part's modified state, body
+   identity, feature count and latest visible NX undo mark. If the action is
+   unavailable or refused, inspect the NX history before proceeding.
+
+For a 100 × 60 × 20 mm test, expect a minimum corner of (−50, −30, 0) mm,
+volume 120000 mm³ and one solid. After undo, compare the body, feature and
+sketch counts with the original part. A blank template may contain datum
+features. The dimensions are creation inputs, not linked NX Expressions.
+
+### Add four corner through holes
+
+Check **四角通孔** and enter **孔径** (diameter) and **孔心边距** (distance
+from each hole center to both adjacent edges). For diameter D and margin M,
+require D < 2M and 2M + D < min(length, width). These checks prevent circles
+from touching or overlapping each other or the outer profile.
+
+For a 120 × 80 × 10 mm plate with Ø9 mm holes and 12 mm margin, the four
+centers are (±48, ±28) mm and the expected volume is 96000 − 810π mm³.
+The workflow adds four circular inner contours to the plate sketch and
+extrudes the profile once. It checks the cylindrical walls, axes, radii,
+positions, through depth, overall bounds and volume before keeping the plate.
+The sketch and extrusion share one undo mark. There are no separate NX Hole
+or Pattern features. Threaded, counterbored and blind holes are unsupported.
+
+### Draft a plate over several turns
+
+1. In **矩形底板**, open **底板对话**. Enter a trusted Chat Completions
+   base URL including its API prefix (for example `http://127.0.0.1:8080/v1`),
+   a model identifier and an optional API key. The worker appends
+   `/chat/completions`. Remote endpoints require HTTPS. HTTP is limited to
+   loopback. Redirects are refused.
+2. **测试连接** sends a fixed 100 × 60 × 20 mm example and verifies the
+   returned function arguments. The provider must support a named tool
+   choice and nullable numeric fields. A provider may bill this request.
+3. Choose **进入对话**, type “长 120、宽 75 的底板” and click **发送**.
+   The panel asks for missing dimensions. Reply “厚 8 mm”, then try
+   “只把宽度改成 90”. Each turn updates one draft. Fields returned as
+   null keep their previous values. **新对话** clears the draft and local
+   transcript. Use it before describing a different plate.
+4. Choose **手动补全** for an incomplete proposal or **查看方案** for a
+   complete one. Check the part, dimensions, direction and expected
+   volume. The example should be 120 × 90 × 8 mm and 86400 mm³.
+   Only **确认创建底板** runs the modeling workflow. Editing the numeric
+   form clears the chat draft and requires another preview. Models can
+   miss unsupported requirements or infer incorrect dimensions.
+
+For a four-hole draft, try “120 × 80 × 10 mm 底板，四角开 Ø9 通孔” followed
+by “孔心边距 12 mm”. Check the hole option and all five dimensions before
+confirming. The model can request removal of the four holes from the draft.
+This does not change an existing model.
+
+Each turn sends the latest message, current draft dimensions, model ID,
+fixed instructions and proposal schema. The local transcript, NX part,
+selection, screenshots and bridge token stay out of the request. Prior
+messages beyond the current dimensions are unavailable to the model.
+Changing the model settings resets the draft. Avoid confidential design
+text unless the selected provider is approved for it.
+
+The worker runs outside NX and receives one request via standard input.
+The panel does not persist credentials. Changing the base URL clears the
+key. Closing the panel discards settings. **停止** cancels local processing
+and ignores late results. It cannot recall a request already sent. Switching
+work parts clears the dimensions and cancels an outstanding proposal.
+After a failed request, return via **手动填写** to use the manual form.
 
 ### Measure geometry in the window
 
@@ -101,6 +195,27 @@ counts are unchanged and that undo still removes the extrusion. For a
 distance test, extrude another matching block shifted by 25 mm along X.
 Select both solids and expect 5 mm.
 
+### Compare a measurement with design targets
+
+After **测量**, click **核对目标**. Enter a target and an absolute tolerance
+for each dimension you want to check. The single-body view uses WCS X, Y, Z
+and volume. The two-body view uses minimum distance. Each tolerance uses
+the unit on its row, including cubic units for volume. Enter unsigned decimal
+numbers with a period. Zero is allowed for distance and tolerance. Leave
+both fields empty to skip a row. Incomplete or invalid rows never pass.
+
+The panel compares the measurement snapshot with the targets as you type.
+The signed deviation is measured value minus target. A row passes when its
+absolute deviation is at most the specified tolerance. For example, with
+12.5 mm measured, a 13 mm target and 0.001 mm tolerance, Z shows −0.5 mm
+and **超差**. A passing row only confirms the quantity on that row.
+
+**调用记录** returns to history. **重新测量** updates the snapshot while
+retaining targets for the same context. After manual edits or WCS changes,
+remeasure before using a result. **刷新统计** clears the comparison, as do
+selection or work-part changes and loss of the current reading. Targets
+are local to the panel and do not modify the model.
+
 ### Call history
 
 The history shows the latest 30 dispatched calls for this bridge session.
@@ -110,8 +225,8 @@ The monitor keeps no arguments or result payloads. Timings
 include queue time. A client timeout can precede a later NX result. A
 completed command does not certify the resulting geometry. The display
 refreshes on the NX UI thread, so short calls may only appear after completion.
-This prototype floats within the NX session. Resource Bar docking and chat
-are still pending. The default build has no monitor or menu dependency.
+This prototype floats within the NX session. Resource Bar docking is still
+pending. The default build has no monitor or menu dependency.
 
 For an interactive check, start with no work part, create a disposable
 millimeter part, switch parts, then open an NX dialog and issue a status

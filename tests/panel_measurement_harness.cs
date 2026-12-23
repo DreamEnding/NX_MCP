@@ -68,24 +68,92 @@ class MeasurementTests
     static Part part = new Part();
     static void Check(string expected, params Body[] selected)
     {
-        string result = PanelMeasurement.Read(part, selected);
+        double[] values;
+        string result = PanelMeasurement.Read(part, selected, out values);
+        if (values != null && values.Length != 1 && values.Length != 4)
+            throw new Exception("unexpected measurement shape");
         if (!result.Contains(expected)) throw new Exception(expected + " vs " + result);
+    }
+
+    static void Compare(double value, string target, string tolerance, bool gap, string expected)
+    {
+        string delta;
+        string state = PanelMeasurement.Compare(value, target, tolerance, gap, out delta);
+        if (state != expected) throw new Exception(target + " / " + tolerance + " -> " + state);
+        if (value == 12.5 && target == "13" && delta != "-0.5") throw new Exception(delta);
     }
 
     static void Main()
     {
         System.Threading.Thread.CurrentThread.CurrentCulture = System.Globalization.CultureInfo.InvariantCulture;
+        foreach (string bad in new[] { "", "0", "-1", "NaN", "Infinity", "1,000", "20mm", "1e999" })
+        {
+            if (PlatePlan.Parse(bad, "60", "20") != null ||
+                PlatePlan.Parse("100", bad, "20") != null ||
+                PlatePlan.Parse("100", "60", bad) != null) throw new Exception("invalid plate");
+        }
+        var plate = PlatePlan.Parse("100", "60", "20");
+        var origin = new[] { -50.0, -30.0, 0.0 };
+        var correct = new[] { 100.0, 60.0, 20.0, 120000.0 };
+        if (!plate.Matches(origin, correct)) throw new Exception("plate rejected");
+        foreach (int axis in new[] { 0, 1, 2 })
+        {
+            var shifted = (double[])origin.Clone();
+            shifted[axis] -= 20;
+            if (plate.Matches(shifted, correct)) throw new Exception("wrong placement");
+        }
+        foreach (int field in new[] { 0, 1, 2, 3 })
+        {
+            var wrong = (double[])correct.Clone();
+            wrong[field] += 1;
+            if (plate.Matches(origin, wrong)) throw new Exception("wrong geometry");
+        }
+        if (plate.Matches(origin, null)) throw new Exception("missing reading");
+        var drilled = PlatePlan.Parse("120", "80", "10", "9", "12");
+        if (drilled == null || drilled.OffsetX != 48 || drilled.OffsetY != 28 ||
+            Math.Abs(drilled.Volume - (96000 - 810 * Math.PI)) > 1e-8)
+            throw new Exception("wrong drilled plate");
+        foreach (string margin in new[] { "", "-1", "4.5", "3", "35.5", "40", "65" })
+            if (PlatePlan.Parse("120", "80", "10", "9", margin) != null)
+                throw new Exception("invalid margin " + margin);
+        if (PlatePlan.Parse("80", "120", "10", "9", "36") != null ||
+            PlatePlan.Parse("80", "120", "10", "", "12") != null ||
+            PlatePlan.Parse("80", "120", "10", "0", "12") != null)
+            throw new Exception("overlap or missing diameter");
+        if (drilled.HoleIndex(48, -28, 4.5) == drilled.HoleIndex(-48, -28, 4.5) ||
+            drilled.HoleIndex(48, -28, 4.5) < 0 || drilled.HoleIndex(48, 27, 4.5) >= 0 ||
+            drilled.HoleIndex(48, 28, 4) >= 0) throw new Exception("hole check");
         var a = new Body();
         var b = new Body();
         Check("没有实体");
+        double[] values;
+        PanelMeasurement.Read(part, new Body[0], out values);
+        if (values != null) throw new Exception("no reading expected");
         part.Bodies = new[] { a };
         Check("20 × 10 × 12.5 mm");
         Check("2500 mm³");
+        PanelMeasurement.Read(part, new Body[0], out values);
+        if (string.Join(",", values) != "20,10,12.5,2500") throw new Exception("wrong axes");
+        Compare(values[2], "13", "0.5", false, "通过");
+        Compare(values[2], "13", "0.49", false, "超差");
+        Compare(values[3], "2500", "0", false, "通过");
+        Compare(1.1, "1", "0.1", false, "通过");
+        Compare(1.00000000001, "1", "0", false, "超差");
+        Compare(0, "0", "0", true, "通过");
+        Compare(0, "0", "0", false, "输入无效");
+        Compare(1, "", "", false, "未核对");
+        Compare(1, "", "1", false, "输入无效");
+        Compare(1, "1", "", false, "输入无效");
+        Compare(1, "1", "-1", false, "输入无效");
+        foreach (string bad in new[] { "NaN", "Infinity", "-1", "1,000", "2mm", "1e999" })
+            Compare(1, bad, "1", false, "输入无效");
         if (!Part.Disposed) throw new Exception("leaked measurement");
         part.Bodies = new[] { a, b };
         Check("多个实体");
         Check("2500 mm³", a);
         Check("最小距离 0 mm", a, b);
+        PanelMeasurement.Read(part, new[] { a, b }, out values);
+        if (values.Length != 1 || values[0] != 0) throw new Exception("zero gap");
         Check("实体", new Body[] { null });
         Check("实体", new Body { IsSolidBody = false });
         Check("实体", new Body { IsOccurrence = true });

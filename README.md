@@ -23,6 +23,10 @@ NX MCP exposes 16 typed tools for creating parts, drawing sketches, extruding
 solids, inspecting model objects and exporting STEP. A Python MCP server runs
 outside NX; a local bridge executes NXOpen calls inside the NX process.
 
+The optional [NX MCP Copilot panel](#nx-mcp-copilot) lets you inspect a
+live NX session, check geometry against tolerances and create a rectangular
+plate with optional corner holes. You can use the form without a model API.
+
 > [!IMPORTANT]
 >
 > **Development preview — `0.2.0.dev0`.** Historical validation covers Python
@@ -178,7 +182,34 @@ inputs use the work part's **native units**, reported by `nx_status.units` as
 The 34 legacy tools are hidden and unverified. Their opt-in settings are
 explained in the [0.1 migration guide](docs/migration-0.2.md); the C# bridge does
 not support them. STEP-to-USD conversion is a [separate validation example](docs/usd-validation.md),
-not an MCP tool. Measurement APIs remain [proposals](docs/inspection-contract.md).
+not an MCP tool. MCP measurement APIs remain [proposals](docs/inspection-contract.md).
+
+## NX MCP Copilot
+
+This preview adds a floating, Chinese-language window to interactive NX.
+It keeps the default 16 MCP tools unchanged. The window shows recent calls,
+work-part statistics and selections. Measure one solid's WCS extents and
+volume, or select two solids to check their minimum distance.
+
+1. In PowerShell 7, build the optional variant with your NX installation root:
+
+   ```powershell
+   .\nx_gui_bridge\build.ps1 -NxRoot $env:UGII_BASE_DIR -Copilot
+   ```
+
+2. Use the workspace configuration from [Option A](#2-start-one-nx-bridge)
+   beside `nx_gui_bridge/build/copilot/NxMcpGuiBridge.dll`. Load this DLL
+   with **Ctrl+U** in a fresh NX session. Keep the generated `assistant/`
+   directory alongside it for optional plate chat.
+3. Open a blank standalone millimeter part in the workspace with the default
+   WCS. Choose **矩形底板** and enter 120 × 80 × 10 mm. Enable **四角通孔**
+   for four Ø9 mm through holes with a 12 mm center-to-edge distance.
+   Preview the plan and confirm to create and verify the plate. NX leaves
+   the part unsaved.
+
+**底板对话** sends your current message and draft dimensions to a provider
+you configure. Review all values before confirming. See the [Copilot guide](docs/gui-bridge.md#optional-copilot-panel)
+for provider setup, privacy, undo limits and measurement examples.
 
 ## Example workflow
 
@@ -229,6 +260,7 @@ Default availability, automated tests and real-NX acceptance are separate claims
 | --- | --- |
 | Default modeling workflow | Development-tree NX2506 batch acceptance; clean release-candidate matrix pending |
 | Interactive GUI bridge | Historical NX2206 acceptance; matching current-candidate acceptance pending |
+| Optional Copilot panel | Development checks on NX 2506.4021 with a simulated model service. Live provider quality and release acceptance remain unverified. |
 | Native units | Metric/inch save/reopen verified on development-tree Python/NX2506; GUI runtime validation pending |
 | Failure and recovery paths | Local fault-injection tests; no blanket real-NX acceptance of every error branch |
 | Legacy tools and USD conversion | Outside the default tool surface; separate validation requirements |

@@ -38,6 +38,10 @@ if ($Copilot) {
     $arguments += '/define:COPILOT', '/reference:System.Drawing.dll', '/codepage:65001'
     $arguments += (Join-Path $PSScriptRoot 'CopilotPanel.cs')
     $arguments += (Join-Path $PSScriptRoot 'PanelMeasurement.cs')
+    $arguments += (Join-Path $PSScriptRoot 'TargetCheck.cs')
+    $arguments += (Join-Path $PSScriptRoot 'PlatePlan.cs')
+    $arguments += (Join-Path $PSScriptRoot 'PlateWorkflow.cs')
+    $arguments += (Join-Path $PSScriptRoot 'PlateAssistant.cs')
     $arguments += (Join-Path $PSScriptRoot 'CallHistory.cs')
 }
 
@@ -47,5 +51,13 @@ if ($LASTEXITCODE -ne 0) {
 }
 if ($Copilot) {
     Copy-Item (Join-Path $PSScriptRoot 'nx_mcp_copilot.men') -Destination $OutputDirectory
+    $assistant = Join-Path $OutputDirectory 'assistant'
+    New-Item -ItemType Directory -Path $assistant -Force | Out-Null
+    Copy-Item (Join-Path $PSScriptRoot '../src/nx_mcp/plate_assistant.py') -Destination $assistant
+    $python = Get-Command python.exe -CommandType Application -ErrorAction SilentlyContinue |
+        Select-Object -First 1
+    if ($python) {
+        Set-Content -LiteralPath (Join-Path $assistant 'python.txt') -Value $python.Source -Encoding UTF8
+    }
 }
 Write-Output $output

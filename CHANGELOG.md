@@ -4,6 +4,15 @@
 
 ### Added
 
+- Optional `-Copilot` build of the [interactive NX bridge](docs/gui-bridge.md#optional-copilot-panel).
+  The floating panel shows recent calls and model context, measures geometry
+  and compares readings with user-supplied targets and tolerances.
+- Rectangular plates with optional corner through holes, plan preview,
+  geometry checks, rollback and grouped undo. The manual form works offline.
+  An optional Python worker supports multi-turn dimension proposals through
+  a configured Chat Completions provider. Creation requires confirmation.
+  The default MCP tool list and bridge protocol are unchanged.
+
 - Independent STEP B-rep checker for the canonical smoke block: explicit units,
   absolute bounds, closed-solid count and volume, with isolated OCP tests in CI.
 - M2 foundation: native work-part units in `nx_status` for both bridges, with

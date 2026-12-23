@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using NXOpen;
 using NXOpen.UF;
 
@@ -12,8 +13,32 @@ namespace NxMcp.GuiBridge
             return value >= 0 && !double.IsInfinity(value);
         }
 
-        internal static string Read(Part work, Body[] selected)
+        internal static string Compare(double actual, string target, string tolerance, bool gap,
+            out string delta)
         {
+            delta = "—";
+            if (string.IsNullOrWhiteSpace(target) && string.IsNullOrWhiteSpace(tolerance))
+                return "未核对";
+
+            decimal expected, limit, measured;
+            var culture = CultureInfo.InvariantCulture;
+            const NumberStyles format = NumberStyles.AllowDecimalPoint;
+            if (!decimal.TryParse(target.Trim(), format, culture, out expected) ||
+                !decimal.TryParse(tolerance.Trim(), format, culture, out limit) ||
+                (expected == 0 && !gap)) return "输入无效";
+
+            // Preserve the round-trip reading, independent of the panel's shorter display.
+            if (!Valid(actual) || !decimal.TryParse(actual.ToString("R", culture),
+                NumberStyles.Float, culture, out measured) || (actual > 0 && measured == 0))
+                return "无法核对";
+            decimal difference = measured - expected;
+            delta = (difference > 0 ? "+" : "") + difference.ToString("G10", culture);
+            return Math.Abs(difference) <= limit ? "通过" : "超差";
+        }
+
+        internal static string Read(Part work, Body[] selected, out double[] values, double[] minimum = null)
+        {
+            values = null;
             string unit;
             if (work.PartUnits == BasePart.Units.Millimeters) unit = "mm";
             else if (work.PartUnits == BasePart.Units.Inches) unit = "inch";
@@ -44,12 +69,14 @@ namespace NxMcp.GuiBridge
                 double accuracy;
                 double gap = Session.GetSession().Measurement.GetMinimumDistance(
                     selected[0], selected[1], out first, out second, out accuracy);
-                return Valid(gap) ? string.Format("最小距离 {0:G10} {1}", gap, unit) : "距离无效。";
+                if (!Valid(gap)) return "距离无效。";
+                values = new[] { gap };
+                return string.Format("最小距离 {0:G10} {1}", gap, unit);
             }
 
             var size = new double[3];
             UFSession.GetUFSession().Modl.AskBoundingBoxExact(selected[0].Tag,
-                work.WCS.CoordinateSystem.Tag, new double[3], new double[3, 3], size);
+                work.WCS.CoordinateSystem.Tag, minimum ?? new double[3], new double[3, 3], size);
             foreach (double extent in size)
                 if (!Valid(extent) || extent == 0) return "包围盒尺寸无效。";
 
@@ -61,6 +88,7 @@ namespace NxMcp.GuiBridge
             {
                 double volume = props.Volume;
                 if (!Valid(volume) || volume == 0) return "体积无效。";
+                values = new[] { size[0], size[1], size[2], volume };
                 return string.Format("WCS 包围盒  {0:G10} × {1:G10} × {2:G10} {3}\n体积  {4:G10} {3}³",
                     size[0], size[1], size[2], unit, volume);
             }

@@ -723,7 +723,7 @@ namespace NxMcp.GuiBridge
     }
 
     /// <summary>C# port of NXOpenExecutor: the certified commands against the live session.</summary>
-    internal sealed class Executor
+    internal sealed partial class Executor
     {
         private delegate Dictionary<string, object> Handler(Dictionary<string, object> values);
 
@@ -1529,7 +1529,7 @@ namespace NxMcp.GuiBridge
     }
 
     /// <summary>Runs executor calls on NX's UI thread, only while NX is idle.</summary>
-    internal sealed class MainThreadDispatcher
+    internal sealed partial class MainThreadDispatcher
     {
         private enum CallState
         {
@@ -2336,6 +2336,9 @@ namespace NxMcp.GuiBridge
                     handle = control.Handle;  // bind the marshaling window to this (UI) thread
                     var executor = new Executor(session, nxVersion, workspace);
                     callDispatcher = new MainThreadDispatcher(control, executor.Execute, CompletePendingStop);
+#if COPILOT
+                    callDispatcher.PanelExecutor = executor;
+#endif
                     secret = NewToken();
                     listener = new BridgeServer(
                         callDispatcher,
