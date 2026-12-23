@@ -49,6 +49,76 @@ NX loads an unsigned add-in only with an NX Open .NET author license
 (`dotnet_author`). Otherwise, sign the DLL with NX's `SignDotNet.exe`. Build
 to a local folder: NX locks the DLL while it is loaded.
 
+## Optional Copilot monitor (prototype)
+
+Build the read-only, NX-owned WinForms tool window with PowerShell 7:
+
+```powershell
+./nx_gui_bridge/build.ps1 -NxRoot $env:UGII_BASE_DIR -Copilot
+```
+
+The default output is `nx_gui_bridge/build/copilot/`. Configure the workspace
+as described below. Use one build per NX session. For on-demand loading, run
+the Copilot DLL with Ctrl+U. Dismiss the bridge message to see the window.
+Running the DLL again stops the bridge. For automatic startup, place the DLL
+and `nx_mcp_copilot.men` together in the custom directory's `startup` folder.
+Use **Help > NX MCP Copilot** to reopen the window in that configuration.
+Closing the window leaves the bridge running.
+
+The Chinese-language monitor shows the work part, native units, current NX
+selection count and the object type for a single selection. These are
+read-only UI details. Selection does not grant access to objects through MCP.
+The model summary counts solid bodies, features and sketches in the work
+part and displays the local time of the count. It refreshes on part changes
+and after modeling calls. After manual NX edits, click **刷新统计** to
+recount. Large collections are not enumerated on every timer tick.
+
+### Measure geometry in the window
+
+Click **测量** to read the current selection while NX is idle. The panel
+uses NXOpen directly on the UI thread. This optional display does not
+register any MCP tools or change the certified inspection contract.
+
+| Selection | Panel result |
+| --- | --- |
+| None | Measures the sole solid in the work part. With multiple solids, prompts for a selection. |
+| One solid | X, Y and Z extents along the current WCS axes and volume in native part units. |
+| Two solids | Minimum distance between the solids in native length units. |
+| Other selection | Prompts for up to two solid bodies belonging to the work part. |
+
+The window uses `AskBoundingBoxExact` with the current WCS and a temporary
+`NewMassProperties` measurement with accuracy 0.999. Rotating the WCS can
+change the displayed extents. They must not be interpreted as absolute-frame
+coordinates. Results are snapshots. After manual edits or WCS changes,
+click **重新测量**. The time on the button indicates the last measurement
+attempt. Changing parts or selections, refreshing counts or running a
+modeling command clears the previous result.
+
+For a disposable metric test, extrude a 20 × 10 rectangle by 12.5 with
+the default WCS. Expect 20 × 10 × 12.5 mm and 2500 mm³. A 2 × 1 × 0.5
+inch block should read 1 inch³. Check that the body, feature and sketch
+counts are unchanged and that undo still removes the extrusion. For a
+distance test, extrude another matching block shifted by 25 mm along X.
+Select both solids and expect 5 mm.
+
+### Call history
+
+The history shows the latest 30 dispatched calls for this bridge session.
+Use **只看异常** to see failures and timeouts, including calls that completed
+after the client timed out. Hover over a row to see the full error code.
+The monitor keeps no arguments or result payloads. Timings
+include queue time. A client timeout can precede a later NX result. A
+completed command does not certify the resulting geometry. The display
+refreshes on the NX UI thread, so short calls may only appear after completion.
+This prototype floats within the NX session. Resource Bar docking and chat
+are still pending. The default build has no monitor or menu dependency.
+
+For an interactive check, start with no work part, create a disposable
+millimeter part, switch parts, then open an NX dialog and issue a status
+request. Check the busy state, release the dialog and compare the final
+entry with the bridge log. Close and reopen the window, verify that no
+calls are duplicated, then stop the bridge and exit NX.
+
 ## CI validation layers
 
 PRs and pushes to `master` run three checks: `quality` (pre-commit and mypy),

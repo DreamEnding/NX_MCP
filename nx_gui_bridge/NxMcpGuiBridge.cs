@@ -41,6 +41,9 @@ public static class NxMcpGuiBridge
     public static void Main(string[] args)
     {
         NxMcp.GuiBridge.BridgeHost.Toggle();
+#if COPILOT
+        if (NxMcp.GuiBridge.BridgeHost.Running) NxMcp.GuiBridge.CopilotPanel.Open();
+#endif
     }
 
     public static int GetUnloadOption(string arg)
@@ -1538,6 +1541,17 @@ namespace NxMcp.GuiBridge
 
         private sealed class PendingCall
         {
+#if COPILOT
+            public CallHistory.Entry Activity;
+#endif
+            [Conditional("COPILOT")]
+            public void Report(string phase)
+            {
+#if COPILOT
+                Activity.Update(phase);
+#endif
+            }
+
             public string Method;
             public Dictionary<string, object> Parameters;
             public CallState State = CallState.Queued;
@@ -1548,6 +1562,9 @@ namespace NxMcp.GuiBridge
             public readonly AutoResetEvent Busy = new AutoResetEvent(false);
         }
 
+#if COPILOT
+        internal readonly CallHistory History = new CallHistory();
+#endif
         public static readonly TimeSpan QueueTimeout = TimeSpan.FromSeconds(60);
         public static readonly TimeSpan ExecutionTimeout = TimeSpan.FromSeconds(110);
         private static readonly TimeSpan BusyRetry = TimeSpan.FromMilliseconds(250);
@@ -1589,6 +1606,9 @@ namespace NxMcp.GuiBridge
         public Dictionary<string, object> Call(string method, Dictionary<string, object> parameters)
         {
             var pending = new PendingCall { Method = method, Parameters = parameters };
+#if COPILOT
+            pending.Activity = History.Begin(method);
+#endif
             Stopwatch clock = Stopwatch.StartNew();
             bool post = true;
             while (true)
@@ -1600,6 +1620,7 @@ namespace NxMcp.GuiBridge
                         if (pending.State == CallState.Queued)
                         {
                             pending.State = CallState.Cancelled;
+                            pending.Report("Stopped");
                             throw Unavailable();
                         }
                     }
@@ -1614,6 +1635,7 @@ namespace NxMcp.GuiBridge
                             if (pending.State == CallState.Queued)
                             {
                                 pending.State = CallState.Cancelled;
+                                pending.Report("Unavailable");
                                 throw Unavailable();
                             }
                         }
@@ -1630,6 +1652,7 @@ namespace NxMcp.GuiBridge
                     if (state == CallState.Queued && clock.Elapsed >= QueueTimeout)
                     {
                         pending.State = CallState.Cancelled;
+                        pending.Report("Not started (timeout)");
                         throw Timeout(false, pending.BusyReason);
                     }
                 }
@@ -1642,6 +1665,7 @@ namespace NxMcp.GuiBridge
                     TimeSpan left = ExecutionTimeout - clock.Elapsed;
                     if (!pending.Done.WaitOne(left > TimeSpan.Zero ? left : TimeSpan.Zero))
                     {
+                        pending.Report("Unknown");
                         throw Timeout(true, null);
                     }
                     break;
@@ -1714,6 +1738,7 @@ namespace NxMcp.GuiBridge
                     return;
                 }
                 pending.State = CallState.Running;
+                pending.Report("Running");
             }
             executing = true;
             Dictionary<string, object> result = null;
@@ -1735,6 +1760,7 @@ namespace NxMcp.GuiBridge
                 BridgeHost.SetStatus(BridgeHost.ReadyStatus);
             }
             var failure = error as NxToolError;
+            pending.Report(error == null ? "Completed" : failure != null ? failure.Code : "Failed");
             BridgeHost.Log(pending.Method + " " + (error == null ? "ok" : failure != null ? failure.Code : error.GetType().Name) +
                 " " + clock.ElapsedMilliseconds + " ms");
             lock (pending)
@@ -1774,6 +1800,7 @@ namespace NxMcp.GuiBridge
             lock (pending)
             {
                 pending.BusyReason = reason;
+                if (pending.State == CallState.Queued) pending.Report("Waiting");
             }
             pending.Busy.Set();
         }
@@ -2175,6 +2202,9 @@ namespace NxMcp.GuiBridge
         private static string workspaceRoot;
         private static Control marshal;
         private static MainThreadDispatcher dispatcher;
+#if COPILOT
+        internal static MainThreadDispatcher Dispatcher { get { return dispatcher; } }
+#endif
         private static BridgeServer server;
         private static string token;
         private static bool exitHooked;
@@ -2198,9 +2228,15 @@ namespace NxMcp.GuiBridge
 
         public static void StartFromStartup()
         {
+#if COPILOT
+            CopilotPanel.RegisterMenu();
+#endif
             try
             {
                 Start();
+#if COPILOT
+                marshal.BeginInvoke(new MethodInvoker(delegate { if (Running) CopilotPanel.Open(); }));
+#endif
             }
             catch (Exception error)
             {
@@ -2402,6 +2438,9 @@ namespace NxMcp.GuiBridge
                 return;
             }
             RemoveDescriptor();
+#if COPILOT
+            CopilotPanel.ClosePanel();
+#endif
             marshal.Dispose();
             marshal = null;
             dispatcher = null;
