@@ -27,7 +27,9 @@ namespace NxMcp.GuiBridge
             verdict.Height = 42;
             verdict.TextAlign = ContentAlignment.MiddleLeft;
             var help = new Label { Dock = DockStyle.Top, Height = 62,
-                Text = "偏差 = 实测 − 目标。绝对偏差不超过公差即通过。\n使用小数点，整行留空可跳过。手工修改后请重新测量。" };
+                Text = UiText.Pick(
+                    "偏差 = 实测 − 目标。绝对偏差不超过公差即通过。\n使用小数点，整行留空可跳过。手工修改后请重新测量。",
+                    "Deviation = measured − target. Pass if absolute deviation ≤ tolerance.\nUse a decimal point. Leave a row blank to skip. Measure again after edits.") };
             Controls.AddRange(new Control[] { help, grid, verdict });
         }
 
@@ -51,15 +53,21 @@ namespace NxMcp.GuiBridge
                 grid.SuspendLayout();
                 while (grid.Controls.Count != 0) grid.Controls[0].Dispose();
                 grid.RowCount = values.Length + 1;
-                string[] headers = { "项目", "目标", "± 公差", "实测", "偏差", "结论" };
+                string[] headers = { UiText.Pick("项目", "Item"),
+                    UiText.Pick("目标", "Target"),
+                    UiText.Pick("± 公差", "± Tolerance"),
+                    UiText.Pick("实测", "Measured"),
+                    UiText.Pick("偏差", "Deviation"),
+                    UiText.Pick("结论", "Result") };
                 for (int i = 0; i < headers.Length; i++) grid.Controls.Add(Cell(headers[i]), i, 0);
-                string[] names = values.Length == 1 ? new[] { "间距" } : new[] { "X", "Y", "Z", "体积" };
+                string[] names = values.Length == 1 ? new[] { UiText.Pick("间距", "Gap") } : new[] { "X", "Y", "Z",
+                    UiText.Pick("体积", "Volume") };
                 for (int i = 0; i < names.Length; i++)
                 {
                     string name = names[i];
                     grid.Controls.Add(Cell(name + " " + unit + (i == 3 ? "³" : "")), 0, i + 1);
-                    grid.Controls.Add(Input(name + "目标"), 1, i + 1);
-                    grid.Controls.Add(Input(name + "公差"), 2, i + 1);
+                    grid.Controls.Add(Input(name + " " + UiText.Pick("目标", "Target")), 1, i + 1);
+                    grid.Controls.Add(Input(name + " " + UiText.Pick("公差", "tolerance")), 2, i + 1);
                     for (int col = 3; col < 6; col++) grid.Controls.Add(Cell("—"), col, i + 1);
                 }
                 grid.ResumeLayout();
@@ -83,13 +91,15 @@ namespace NxMcp.GuiBridge
                 grid.GetControlFromPosition(4, row).Text = delta;
                 var label = grid.GetControlFromPosition(5, row);
                 label.Text = state;
-                label.ForeColor = state == "通过" ? Color.Teal :
-                    state == "未核对" ? Color.SlateGray : Color.Firebrick;
-                if (state == "通过") passed++;
-                else if (state == "超差") failed++;
-                else if (state != "未核对") invalid++;
+                label.ForeColor = state == PanelMeasurement.Pass ? Color.Teal :
+                    state == PanelMeasurement.Skipped ? Color.SlateGray : Color.Firebrick;
+                if (state == PanelMeasurement.Pass) passed++;
+                else if (state == PanelMeasurement.Fail) failed++;
+                else if (state != PanelMeasurement.Skipped) invalid++;
             }
-            verdict.Text = string.Format("测量快照    {0} 项通过    {1} 项超差    {2} 项未核对",
+            verdict.Text = string.Format(UiText.Pick(
+                "测量快照    {0} 项通过    {1} 项超差    {2} 项未核对",
+                "Snapshot    {0} passed    {1} failed    {2} skipped"),
                 passed, failed, reading.Length - passed - failed);
             verdict.ForeColor = failed + invalid > 0 ? Color.Firebrick :
                 passed == reading.Length ? Color.Teal : Color.DarkSlateGray;

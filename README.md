@@ -2,8 +2,6 @@
   <img src="docs/assets/readme-hero.svg" width="1200" alt="NX MCP — Local CAD automation for Siemens NX" />
 </p>
 
-<h1 align="center">NX MCP</h1>
-
 <p align="center"><strong>Connect MCP clients to Siemens NX for local CAD automation.</strong></p>
 
 <p align="center">
@@ -15,17 +13,23 @@
 
 <p align="center"><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a></p>
 
-<p align="center"><a href="#quick-start">Quick start</a> · <a href="#tools">Tools</a> · <a href="#example-workflow">Example workflow</a> · <a href="#documentation">Documentation</a></p>
+<p align="center"><a href="#quick-start">Quick start</a> · <a href="#nx-mcp-copilot">Set up Copilot</a> · <a href="#tools">Tools</a> · <a href="#example-workflow">Example workflow</a> · <a href="#documentation">Documentation</a></p>
 
----
+NX MCP provides **16 MCP tools** to create parts, sketch profiles, extrude solids
+and export STEP files from your MCP client.
 
-NX MCP exposes 16 typed tools for creating parts, drawing sketches, extruding
-solids, inspecting model objects and exporting STEP. A Python MCP server runs
-outside NX; a local bridge executes NXOpen calls inside the NX process.
+## Copilot preview
 
-The optional [NX MCP Copilot panel](#nx-mcp-copilot) lets you inspect a
-live NX session, check geometry against tolerances and create a rectangular
-plate with optional corner holes. You can use the form without a model API.
+The optional [NX MCP Copilot panel](#nx-mcp-copilot) runs inside NX. Its manual
+plate form works without a model API.
+
+| Preview a plate | Inspect a solid and review calls |
+| :--- | :--- |
+| [![Plate dimensions, corner holes and expected volume](docs/assets/copilot-plate-en.png)](docs/assets/copilot-plate-en.png) | [![WCS extents, solid volume and recent MCP calls](docs/assets/copilot-history-en.png)](docs/assets/copilot-history-en.png) |
+| Enter dimensions and hole diameter, then check hole locations and expected volume before creating the plate. | Select a solid to measure its dimensions and volume. Review the status and duration of each MCP call. |
+
+These screenshots show the actual WinForms panel with separate sample parts and
+simulated session data. Click either image for the full-size view.
 
 > [!IMPORTANT]
 >
@@ -33,10 +37,6 @@ plate with optional corner holes. You can use the form without a model API.
 > batch mode on NX2506 and the C# GUI bridge on NX2206. Release acceptance for
 > the same clean candidate on both environments is still pending.
 > See [capabilities and validation](#capabilities-and-validation).
-
-| Sketch & model | Inspect & recover | Save & exchange |
-| :--- | :--- | :--- |
-| Create sketches, draw lines and rectangles, extrude solids. | Query bodies and features, undo operations and fit the view. | Open and save NX parts, export STEP files. |
 
 ## How it works
 
@@ -186,10 +186,15 @@ not an MCP tool. MCP measurement APIs remain [proposals](docs/inspection-contrac
 
 ## NX MCP Copilot
 
-This preview adds a floating, Chinese-language window to interactive NX.
+This preview adds a floating, bilingual window to interactive NX.
 It keeps the default 16 MCP tools unchanged. The window shows recent calls,
 work-part statistics and selections. Measure one solid's WCS extents and
 volume, or select two solids to check their minimum distance.
+
+The panel starts in Chinese. Click **English** at the top right to switch, or
+**中文** to switch back. Copilot remembers your choice. Confirming reopens
+the panel and clears its inputs, chat, model settings and **Undo plate** button.
+The NX model stays unchanged.
 
 1. In PowerShell 7, build the optional variant with your NX installation root:
 
@@ -202,12 +207,12 @@ volume, or select two solids to check their minimum distance.
    with **Ctrl+U** in a fresh NX session. Keep the generated `assistant/`
    directory alongside it for optional plate chat.
 3. Open a blank standalone millimeter part in the workspace with the default
-   WCS. Choose **矩形底板** and enter 120 × 80 × 10 mm. Enable **四角通孔**
+   WCS. Choose **Plate** and enter 120 × 80 × 10 mm. Enable **Corner through holes**
    for four Ø9 mm through holes with a 12 mm center-to-edge distance.
    Preview the plan and confirm to create and verify the plate. NX leaves
    the part unsaved.
 
-**底板对话** sends your current message and draft dimensions to a provider
+**Plate chat** sends your current message and draft dimensions to a provider
 you configure. Review all values before confirming. See the [Copilot guide](docs/gui-bridge.md#optional-copilot-panel)
 for provider setup, privacy, undo limits and measurement examples.
 

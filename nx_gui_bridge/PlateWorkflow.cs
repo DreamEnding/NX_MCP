@@ -16,7 +16,9 @@ namespace NxMcp.GuiBridge
             if (stopping || executing) throw Unavailable();
             var uf = UFSession.GetUFSession();
             if (uf.Ui.LockUgAccess(UFConstants.UF_UI_FROM_CUSTOM) != UFConstants.UF_UI_LOCK_SET)
-                throw new InvalidOperationException("NX 正忙，请结束当前命令后再试。");
+                throw new InvalidOperationException(UiText.Pick(
+                    "NX 正忙，请结束当前命令后再试。",
+                    "NX is busy. Finish the current command and try again."));
             executing = true;
             try
             {
@@ -66,11 +68,15 @@ namespace NxMcp.GuiBridge
                 int index = plan.HoleIndex(point[0], point[1], radius);
                 if (index < 0 || Math.Abs(Math.Abs(axis[2]) - 1) > 1e-8 ||
                     Math.Abs(box[2]) > 1e-6 || Math.Abs(box[5] - plan.Z) > 1e-6)
-                    throw Invalid("孔径、孔位或贯穿深度与方案不符。");
+                    throw Invalid(UiText.Pick(
+                        "孔径、孔位或贯穿深度与方案不符。",
+                        "Hole diameter, location or depth differs from the plan."));
                 // NX can split a single cylindrical wall into multiple faces.
                 found |= 1 << index;
             }
-            if (found != 15) throw Invalid("未检测到四个指定位置的通孔。");
+            if (found != 15) throw Invalid(UiText.Pick(
+                "未检测到四个指定位置的通孔。",
+                "Four through holes were not found at the specified locations."));
         }
 
         private static bool DefaultFrame(Part work)
@@ -87,11 +93,15 @@ namespace NxMcp.GuiBridge
             var work = WorkPart(true);
             if (work.Tag != expectedPart || session.Parts.Display != work ||
                 work.PartUnits != BasePart.Units.Millimeters || work.ComponentAssembly.RootComponent != null)
-                throw Invalid("请确认当前显示的是原来的毫米制独立工作部件。");
+                throw Invalid(UiText.Pick(
+                    "请确认当前显示的是原来的毫米制独立工作部件。",
+                    "Display the original standalone work part in millimeters."));
             workspace.EnsureInside(work.FullPath);
             string id = PartId(work);
             SyncUndoPart(id);
-            if (unsafeParts.Contains(id)) throw Invalid("此部件需要恢复，已禁止写入。");
+            if (unsafeParts.Contains(id)) throw Invalid(UiText.Pick(
+                "此部件需要恢复，已禁止写入。",
+                "Writes blocked. This part needs recovery."));
 
             var bodies = work.Bodies.ToArray();
             if (undo)
@@ -100,18 +110,24 @@ namespace NxMcp.GuiBridge
                     bodies[0].Tag != plateBody || work.Features.ToArray().Length != plateFeatureCount ||
                     !session.DoesUndoMarkExist(plateMark, null) ||
                     !session.NewestVisibleUndoMark.Equals(plateMark))
-                    throw Invalid("模型或撤销记录已变化，已取消撤销。请检查 NX 历史。");
+                    throw Invalid(UiText.Pick(
+                        "模型或撤销记录已变化，已取消撤销。请检查 NX 历史。",
+                        "Model or undo history changed. Undo canceled. Check NX history."));
                 platePart = Tag.Null;
                 session.UndoToMark(plateMark, null);
                 objects.InvalidatePart(id);
                 session.DeleteUndoMark(plateMark, null);
-                return "已撤销底板，工作部件保持打开。";
+                return UiText.Pick("已撤销底板，工作部件保持打开。", "Plate undone. The work part remains open.");
             }
 
             if (plan == null || bodies.Length != 0 || work.Sketches.ToArray().Length != 0 ||
                 session.ActiveSketch != null || undoMarks.Count != 0)
-                throw Invalid("请使用没有实体、草图或待撤销 MCP 操作的空白部件。");
-            if (!DefaultFrame(work)) throw Invalid("请先让 WCS 与绝对坐标系重合。");
+                throw Invalid(UiText.Pick(
+                    "请使用没有实体、草图或待撤销 MCP 操作的空白部件。",
+                    "Use a blank part with no solids, sketches or pending MCP undo steps."));
+            if (!DefaultFrame(work)) throw Invalid(UiText.Pick(
+                "请先让 WCS 与绝对坐标系重合。",
+                "Align the WCS with the absolute coordinate system first."));
 
             platePart = Tag.Null;
             var mark = session.SetUndoMark(Session.MarkVisibility.Visible, "NX Copilot: Base plate");
@@ -129,16 +145,20 @@ namespace NxMcp.GuiBridge
                 Extrude(Result("sketch_id", sketch, "distance", plan.Z, "reverse", false));
                 bodies = work.Bodies.ToArray();
                 if (bodies.Length != 1 || !DefaultFrame(work))
-                    throw Invalid("实体数量或坐标系与预期不符。");
+                    throw Invalid(UiText.Pick("实体数量或坐标系与预期不符。", "Unexpected solid count or coordinate system."));
                 double[] values;
                 var min = new double[3];
                 report = PanelMeasurement.Read(work, bodies, out values, min);
                 if (!plan.Matches(min, values))
-                    throw Invalid("位置、尺寸或体积核验失败。" + report);
+                    throw Invalid(UiText.Pick(
+                        "位置、尺寸或体积核验失败。",
+                        "Position, size or volume check failed. ") + report);
                 if (plan.Diameter > 0)
                 {
                     VerifyHoles(bodies[0], plan);
-                    report += string.Format("\n4 × Ø{0} mm 通孔，孔心 (±{1}, ±{2}) mm。",
+                    report += string.Format(UiText.Pick(
+                        "\n4 × Ø{0} mm 通孔，孔心 (±{1}, ±{2}) mm。",
+                        "\n4 × Ø{0} mm through holes at (±{1}, ±{2}) mm."),
                         plan.Diameter, plan.OffsetX, plan.OffsetY);
                 }
                 plateFeatureCount = work.Features.ToArray().Length;
@@ -149,11 +169,11 @@ namespace NxMcp.GuiBridge
             catch (Exception error)
             {
                 Rollback(mark, error, id);
-                throw Invalid("底板创建失败，已回滚。" + error.Message);
+                throw Invalid(UiText.Pick("底板创建失败，已回滚。", "Plate creation failed. Rolled back. ") + error.Message);
             }
             try { work.ModelingViews.WorkView.Fit(); }
             catch (NXException error) { BridgeHost.Log("Plate view fit: " + error.ErrorCode); }
-            return "核验通过，未保存。 " + report;
+            return UiText.Pick("核验通过，未保存。 ", "Verified. Part not saved. ") + report;
         }
     }
 }
@@ -169,7 +189,7 @@ namespace NxMcp.GuiBridge
         private readonly TextBox length = new TextBox { Text = "100" };
         private readonly TextBox width = new TextBox { Text = "60" };
         private readonly TextBox thickness = new TextBox { Text = "20" };
-        private readonly CheckBox holes = new CheckBox { Text = "四角通孔" };
+        private readonly CheckBox holes = new CheckBox { Text = UiText.Pick("四角通孔", "Corner through holes") };
         private readonly TextBox diameter = new TextBox { Enabled = false };
         private readonly TextBox margin = new TextBox { Enabled = false };
         private readonly Label info = new Label();
@@ -193,7 +213,11 @@ namespace NxMcp.GuiBridge
             AutoScroll = true;
             var inputs = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 3,
                 Height = 4 * Font.Height + 42, RowCount = 4 };
-            string[] names = { "长度 X (mm)", "宽度 Y (mm)", "厚度 Z (mm)", "孔径 Ø (mm)", "孔心边距 (mm)" };
+            string[] names = { UiText.Pick("长度 X (mm)", "Length X (mm)"),
+                UiText.Pick("宽度 Y (mm)", "Width Y (mm)"),
+                UiText.Pick("厚度 Z (mm)", "Thickness Z (mm)"),
+                UiText.Pick("孔径 Ø (mm)", "Diameter Ø (mm)"),
+                UiText.Pick("孔心边距 (mm)", "Center to edge (mm)") };
             var boxes = new[] { length, width, thickness, diameter, margin };
             holes.Dock = DockStyle.Fill;
             inputs.Controls.Add(holes, 0, 2);
@@ -224,7 +248,7 @@ namespace NxMcp.GuiBridge
             action.Dock = DockStyle.Top;
             action.Height = Font.Height + 20;
             action.Click += Run;
-            suggest.Text = "底板对话";
+            suggest.Text = UiText.Pick("底板对话", "Plate chat");
             suggest.Dock = DockStyle.Top;
             suggest.Height = action.Height;
             suggest.Click += delegate {
@@ -248,7 +272,9 @@ namespace NxMcp.GuiBridge
                 finally { applyingDraft = false; }
                 ResetPlan();
                 if (draft.ContainsValue(""))
-                    info.Text = "请补全空白项并核对单位。手动修改尺寸将清空对话草案。";
+                    info.Text = UiText.Pick(
+                        "请补全空白项并核对单位。手动修改尺寸将清空对话草案。",
+                        "Fill in missing values and check units. Manual edits clear the chat draft.");
                 else Preview();
             };
             var manual = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
@@ -287,9 +313,11 @@ namespace NxMcp.GuiBridge
             length.ReadOnly = width.ReadOnly = thickness.ReadOnly = false;
             holes.Enabled = true;
             diameter.ReadOnly = margin.ReadOnly = false;
-            action.Text = "预览方案";
+            action.Text = UiText.Pick("预览方案", "Preview plan");
             info.ForeColor = Color.DarkSlateGray;
-            info.Text = "在工作区内的空白毫米部件中创建底板。\nXY 平面居中，沿 +Z 拉伸。请使用默认 WCS。";
+            info.Text = UiText.Pick(
+                "在工作区内的空白毫米部件中创建底板。\nXY 平面居中，沿 +Z 拉伸。请使用默认 WCS。",
+                "Use a blank mm part in the workspace and the default WCS.\nThe plate is centered on XY and extruded along +Z.");
         }
 
         private void Preview()
@@ -300,16 +328,22 @@ namespace NxMcp.GuiBridge
             {
                 info.ForeColor = Color.Firebrick;
                 info.Text = holes.Checked
-                    ? "尺寸必须为正数。孔心边距须大于半径，且两倍边距加孔径须小于底板短边。"
-                    : "请输入大于零的毫米尺寸，使用小数点。";
+                    ? UiText.Pick(
+                        "尺寸必须为正数。孔心边距须大于半径，且两倍边距加孔径须小于底板短边。",
+                        "Use positive dimensions. Edge distance must exceed the radius. Twice the edge distance plus diameter must be less than the shorter side.")
+                    : UiText.Pick("请输入大于零的毫米尺寸，使用小数点。", "Enter positive values in mm. Use a decimal point.");
                 return;
             }
             info.ForeColor = Color.DarkSlateGray;
-            string pattern = holes.Checked ? string.Format("4 × Ø{0} 通孔，孔心 (±{1}, ±{2}) mm",
-                confirmed.Diameter, confirmed.OffsetX, confirmed.OffsetY) : "无孔";
-            info.Text = string.Format("目标部件  {0}，不会自动保存\nXY 居中矩形 {1} × {2} mm，沿 +Z 拉伸 {3} mm\n{5}\n核验几何和体积 {4:G10} mm³，失败回滚。",
+            string pattern = holes.Checked ? string.Format(UiText.Pick(
+                "4 × Ø{0} 通孔，孔心 (±{1}, ±{2}) mm",
+                "4 × Ø{0} mm through holes at (±{1}, ±{2}) mm"),
+                confirmed.Diameter, confirmed.OffsetX, confirmed.OffsetY) : UiText.Pick("无孔", "No holes");
+            info.Text = string.Format(UiText.Pick(
+                "目标部件  {0}，不会自动保存\nXY 居中矩形 {1} × {2} mm，沿 +Z 拉伸 {3} mm\n{5}\n核验几何和体积 {4:G10} mm³，失败回滚。",
+                "Part: {0} (no automatic save)\nCentered on XY: {1} × {2} mm, extrude {3} mm along +Z\n{5}\nCheck geometry and volume ({4:G10} mm³). Roll back on failure."),
                 partName, confirmed.X, confirmed.Y, confirmed.Z, confirmed.Volume, pattern);
-            action.Text = "确认创建底板";
+            action.Text = UiText.Pick("确认创建底板", "Create plate");
         }
 
         private void Run(object sender, EventArgs args)
@@ -332,7 +366,7 @@ namespace NxMcp.GuiBridge
                     length.ReadOnly = width.ReadOnly = thickness.ReadOnly = true;
                     holes.Enabled = false;
                     diameter.ReadOnly = margin.ReadOnly = true;
-                    action.Text = "撤销本次底板";
+                    action.Text = UiText.Pick("撤销本次底板", "Undo plate");
                 }
                 info.ForeColor = Color.Teal;
                 info.Text = report;

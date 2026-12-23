@@ -36,6 +36,7 @@ $arguments += '/reference:System.Windows.Forms.dll'
 $arguments += (Join-Path $PSScriptRoot 'NxMcpGuiBridge.cs')
 if ($Copilot) {
     $arguments += '/define:COPILOT', '/reference:System.Drawing.dll', '/codepage:65001'
+    $arguments += (Join-Path $PSScriptRoot 'UiText.cs')
     $arguments += (Join-Path $PSScriptRoot 'CopilotPanel.cs')
     $arguments += (Join-Path $PSScriptRoot 'PanelMeasurement.cs')
     $arguments += (Join-Path $PSScriptRoot 'TargetCheck.cs')

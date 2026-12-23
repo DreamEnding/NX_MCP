@@ -18,12 +18,12 @@ namespace NxMcp.GuiBridge
         private readonly TextBox prompt = new TextBox { Multiline = true, MaxLength = 2000,
             ScrollBars = ScrollBars.Vertical };
         private readonly Label notice = new Label { UseMnemonic = false };
-        private readonly Button test = new Button { Text = "测试连接" };
-        private readonly Button fill = new Button { Text = "发送" };
-        private readonly Button back = new Button { Text = "手动填写" };
-        private readonly Button review = new Button { Text = "查看方案", Enabled = false };
-        private readonly Button reset = new Button { Text = "新对话" };
-        private readonly Button settings = new Button { Text = "进入对话" };
+        private readonly Button test = new Button { Text = UiText.Pick("测试连接", "Test connection") };
+        private readonly Button fill = new Button { Text = UiText.Pick("发送", "Send") };
+        private readonly Button back = new Button { Text = UiText.Pick("手动填写", "Manual entry") };
+        private readonly Button review = new Button { Text = UiText.Pick("查看方案", "Review plan"), Enabled = false };
+        private readonly Button reset = new Button { Text = UiText.Pick("新对话", "New chat") };
+        private readonly Button settings = new Button { Text = UiText.Pick("进入对话", "Open chat") };
         private readonly TableLayoutPanel fields = new TableLayoutPanel();
         private readonly TextBox history = new TextBox { Multiline = true, ReadOnly = true,
             ScrollBars = ScrollBars.Vertical, BackColor = Color.White, BorderStyle = BorderStyle.None };
@@ -44,7 +44,7 @@ namespace NxMcp.GuiBridge
             fields.Height = 3 * line;
             fields.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            string[] captions = { "Base URL", "模型名称", "API Key" };
+            string[] captions = { "Base URL", UiText.Pick("模型名称", "Model"), "API Key" };
             TextBox[] inputs = { address, model, key };
             for (int i = 0; i < inputs.Length; i++)
             {
@@ -61,7 +61,7 @@ namespace NxMcp.GuiBridge
                 WrapContents = false, AutoScroll = true };
             foreach (Button button in new[] { back, reset, settings, test, fill, review })
             {
-                button.Width = TextRenderer.MeasureText("手动填写", Font).Width + 17;
+                button.Width = TextRenderer.MeasureText(button.Text, Font).Width + 20;
                 button.Height = line + 6;
                 buttons.Controls.Add(button);
             }
@@ -69,7 +69,7 @@ namespace NxMcp.GuiBridge
             settings.Click += delegate {
                 if (configuring && (address.Text.Trim() == "" || model.Text.Trim() == ""))
                 {
-                    ShowNotice("请先填写服务地址和模型名称。");
+                    ShowNotice(UiText.Pick("请先填写服务地址和模型名称。", "Enter the service URL and model name first."));
                     return;
                 }
                 SetPage(!configuring);
@@ -84,14 +84,14 @@ namespace NxMcp.GuiBridge
             fill.Click += delegate { Start(false); };
             back.Click += delegate {
                 if (active == null) Dismiss();
-                else { Stop(); ShowNotice("已停止，未更改底板参数。"); }
+                else { Stop(); ShowNotice(UiText.Pick("已停止，未更改底板参数。", "Stopped. Plate dimensions unchanged.")); }
             };
             history.Dock = DockStyle.Fill;
             prompt.Dock = DockStyle.Bottom;
             prompt.Height = line * 2;
-            prompt.AccessibleName = "底板需求";
+            prompt.AccessibleName = UiText.Pick("底板需求", "Plate request");
             notice.Dock = DockStyle.Bottom;
-            notice.Height = Font.Height * 2 + 12;
+            notice.Height = Font.Height * 3 + 12;
             Controls.AddRange(new Control[] { history, fields, notice, prompt, buttons });
             ClearDraft();
             VisibleChanged += delegate {
@@ -104,17 +104,23 @@ namespace NxMcp.GuiBridge
             configuring = configure;
             fields.Visible = test.Visible = configure;
             history.Visible = prompt.Visible = reset.Visible = fill.Visible = review.Visible = !configure;
-            settings.Text = configure ? "进入对话" : "模型设置";
-            ShowNotice(configure ? "填写兼容 Chat Completions 的地址（含 /v1）。\n测试发送固定样例。更改模型设置会清空对话。" :
-                "发送当前消息和草案尺寸，不上传零件或完整对话。\n新零件请先点“新对话”。");
+            settings.Text = configure ? UiText.Pick("进入对话", "Open chat") : UiText.Pick("模型设置", "Settings");
+            ShowNotice(configure ? UiText.Pick(
+                "填写兼容 Chat Completions 的地址（含 /v1）。\n测试发送固定样例。更改模型设置会清空对话。",
+                "Enter a Chat Completions URL including /v1. Test sends a fixed example.\nChanging settings clears the chat.") :
+                UiText.Pick(
+                    "发送当前消息和草案尺寸，不上传零件或完整对话。\n新零件请先点“新对话”。",
+                    "Only your message and draft dimensions are sent, excluding the part and chat history.\nChoose New chat before starting a new part."));
         }
 
         internal void ClearDraft()
         {
             draft = null;
             prompt.Clear();
-            review.Text = "查看方案";
-            history.Text = "助手   请描述底板长、宽、厚。四角通孔请给出孔径和孔心边距。";
+            review.Text = UiText.Pick("查看方案", "Review plan");
+            history.Text = UiText.Pick(
+                "助手   请描述底板长、宽、厚。四角通孔请给出孔径和孔心边距。",
+                "Assistant   Enter length, width and thickness. For corner holes, include diameter and center-to-edge distance.");
             UpdateReview();
         }
 
@@ -128,29 +134,39 @@ namespace NxMcp.GuiBridge
             string x = (string)result["length"], y = (string)result["width"], z = (string)result["thickness"];
             draft = new Dictionary<string, string> { { "length", x }, { "width", y }, { "thickness", z } };
             var missing = new List<string>();
-            if (x == "") missing.Add("长度");
-            if (y == "") missing.Add("宽度");
-            if (z == "") missing.Add("厚度");
-            string reply = string.Format("长 {0}、宽 {1}、厚 {2} mm。", x == "" ? "?" : x,
+            if (x == "") missing.Add(UiText.Pick("长度", "length"));
+            if (y == "") missing.Add(UiText.Pick("宽度", "width"));
+            if (z == "") missing.Add(UiText.Pick("厚度", "thickness"));
+            string reply = string.Format(UiText.Pick(
+                "长 {0}、宽 {1}、厚 {2} mm。",
+                "Length {0}, width {1}, thickness {2} mm. "), x == "" ? "?" : x,
                 y == "" ? "?" : y, z == "" ? "?" : z);
             if (result.ContainsKey("diameter"))
             {
                 string d = (string)result["diameter"], m = (string)result["margin"];
                 draft["diameter"] = d;
                 draft["margin"] = m;
-                if (d == "") missing.Add("孔径");
-                if (m == "") missing.Add("孔心边距");
-                reply += string.Format("四角通孔 Ø{0}，孔心边距 {1} mm。", d == "" ? "?" : d, m == "" ? "?" : m);
+                if (d == "") missing.Add(UiText.Pick("孔径", "diameter"));
+                if (m == "") missing.Add(UiText.Pick("孔心边距", "center-to-edge distance"));
+                reply += string.Format(UiText.Pick(
+                    "四角通孔 Ø{0}，孔心边距 {1} mm。",
+                    "Corner holes Ø{0} mm, center to edge {1} mm. "), d == "" ? "?" : d, m == "" ? "?" : m);
             }
-            else reply += "无孔。";
-            reply += missing.Count == 0 ? "可继续修改或查看方案。" :
-                "请补充" + string.Join("、", missing) + "。";
-            history.AppendText("\r\n\r\n你   " + prompt.Text.Trim() + "\r\n助手   " + reply);
+            else reply += UiText.Pick("无孔。", "No holes. ");
+            reply += missing.Count == 0 ? UiText.Pick("可继续修改或查看方案。", "Edit the draft or review the plan.") :
+                UiText.Pick("请补充", "Please specify ") + string.Join(UiText.Pick("、", ", "), missing) + UiText.Pick("。", ".");
+            history.AppendText(UiText.Pick(
+                "\r\n\r\n你   ",
+                "\r\n\r\nYou   ") + prompt.Text.Trim() + UiText.Pick(
+                "\r\n助手   ",
+                "\r\nAssistant   ") + reply);
             history.SelectionStart = history.TextLength;
             history.ScrollToCaret();
             prompt.Clear();
-            review.Text = missing.Count == 0 ? "查看方案" : "手动补全";
-            ShowNotice("当前草案仅用于预览。输入修改要求后请先发送。");
+            review.Text = missing.Count == 0 ? UiText.Pick("查看方案", "Review plan") : UiText.Pick("手动补全", "Complete");
+            ShowNotice(UiText.Pick(
+                "当前草案仅用于预览。输入修改要求后请先发送。",
+                "Preview only. Send any edits before reviewing the plan."));
         }
 
         private void ShowNotice(string message)
@@ -163,7 +179,7 @@ namespace NxMcp.GuiBridge
             address.ReadOnly = model.ReadOnly = key.ReadOnly = prompt.ReadOnly = busy;
             test.Enabled = fill.Enabled = settings.Enabled = reset.Enabled = !busy;
             UpdateReview();
-            back.Text = busy ? "停止" : "手动填写";
+            back.Text = busy ? UiText.Pick("停止", "Stop") : UiText.Pick("手动填写", "Manual entry");
         }
 
         private void Stop()
@@ -197,7 +213,9 @@ namespace NxMcp.GuiBridge
             if (address.Text.Trim() == "" || model.Text.Trim() == "" ||
                 (!testing && prompt.Text.Trim() == ""))
             {
-                ShowNotice("请填写服务地址、模型名称和要提取的底板需求。");
+                ShowNotice(UiText.Pick(
+                    "请填写服务地址、模型名称和要提取的底板需求。",
+                    "Enter the service URL, model name and plate request."));
                 return;
             }
             var process = new Process();
@@ -213,6 +231,7 @@ namespace NxMcp.GuiBridge
                 var data = new Dictionary<string, object> {
                     { "base", address.Text.Trim() }, { "model", model.Text.Trim() },
                     { "key", key.Text.Trim() }, { "prompt", testing ? "" : prompt.Text.Trim() },
+                    { "language", UiText.Pick("zh", "en") },
                     { "test", testing }, { "draft", testing ? null : draft }
                 };
                 byte[] input = Encoding.UTF8.GetBytes(Json.Serialize(data));
@@ -222,7 +241,11 @@ namespace NxMcp.GuiBridge
                 };
                 process.Start();
                 SetBusy(true);
-                ShowNotice(testing ? "正在验证模型的工具调用能力…" : "正在提取底板尺寸…");
+                ShowNotice(testing ? UiText.Pick(
+                    "正在验证模型的工具调用能力…",
+                    "Testing model tool support…") : UiText.Pick(
+                    "正在提取底板尺寸…",
+                    "Extracting plate dimensions…"));
                 string output = await Task.Run(delegate {
                     using (var pipe = process.StandardInput.BaseStream) pipe.Write(input, 0, input.Length);
                     if (!process.WaitForExit(40000))
@@ -235,13 +258,17 @@ namespace NxMcp.GuiBridge
                 if (active != process || IsDisposed) return;
                 var result = (Dictionary<string, object>)Json.Parse(output);
                 if (result.ContainsKey("error")) ShowNotice((string)result["error"]);
-                else if (testing) ShowNotice("连接成功，模型正确返回了样例尺寸。");
+                else if (testing) ShowNotice(UiText.Pick(
+                    "连接成功，模型正确返回了样例尺寸。",
+                    "Connected. The model returned the expected dimensions."));
                 else AcceptTurn(result);
             }
             catch (Exception)
             {
                 if (!IsDisposed && active == process)
-                    ShowNotice("请求未完成，请检查 Python 3.10+ 路径、助手文件和连接。");
+                    ShowNotice(UiText.Pick(
+                        "请求未完成，请检查 Python 3.10+ 路径、助手文件和连接。",
+                        "Request failed. Check Python 3.10+, the assistant files and the connection."));
             }
             finally
             {

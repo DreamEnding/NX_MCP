@@ -2,8 +2,6 @@
   <img src="docs/assets/readme-hero.svg" width="1200" alt="NX MCP — Siemens NX 本地 CAD 自动化" />
 </p>
 
-<h1 align="center">NX MCP</h1>
-
 <p align="center"><strong>通过 MCP 客户端连接 Siemens NX，实现本地 CAD 自动化。</strong></p>
 
 <p align="center">
@@ -15,25 +13,26 @@
 
 <p align="center"><a href="README.md">English</a> · <strong>简体中文</strong></p>
 
-<p align="center"><a href="#快速开始">快速开始</a> · <a href="#工具列表">工具列表</a> · <a href="#建模示例">建模示例</a> · <a href="#文档导航">文档导航</a></p>
+<p align="center"><a href="#快速开始">快速开始</a> · <a href="#nx-mcp-copilot">安装 Copilot</a> · <a href="#工具列表">工具列表</a> · <a href="#建模示例">建模示例</a> · <a href="#文档导航">文档导航</a></p>
 
----
+NX MCP 提供 **16 个 MCP 工具**。你可以从 MCP 客户端创建零件、绘制草图、拉伸实体，再将模型导出为 STEP。
 
-NX MCP 提供 16 个具有类型定义的工具，用于创建零件、绘制草图、拉伸实体、查询模型对象和导出 STEP。
-Python MCP 服务在 NX 进程外运行，本地桥接程序在 NX 进程内执行 NXOpen 调用。
+## Copilot 界面预览
 
-可选的 [NX MCP Copilot 面板](#nx-mcp-copilot)支持查看 NX 会话、按公差核对几何，
-以及创建矩形底板和四角通孔。手动表单无需配置大模型。
+安装可选的 [NX MCP Copilot 面板](#nx-mcp-copilot)后，可以直接在 NX 窗口中操作。手动填写底板参数无需配置大模型。
+
+| 矩形底板 · 创建前预览 | 实体测量 · 调用记录 |
+| :--- | :--- |
+| [![底板预览，显示尺寸、四角通孔和预计体积](docs/assets/copilot-plate.png)](docs/assets/copilot-plate.png) | [![实体的 WCS 包围盒、体积和最近的 MCP 调用](docs/assets/copilot-history.png)](docs/assets/copilot-history.png) |
+| 输入长、宽、厚度和孔径，核对孔心位置与预计体积，再确认创建。 | 选中实体查看尺寸和体积，逐条检查 MCP 命令的状态与耗时。 |
+
+两张截图来自实际的 WinForms 面板，使用独立的示例零件和模拟会话数据。点击图片可查看原图。
 
 > [!IMPORTANT]
 >
 > **开发预览版 — `0.2.0.dev0`。** 历史验证覆盖 NX2506 上的 Python 批处理桥和
 > NX2206 上的 C# GUI 桥。同一干净候选版本在两种环境中的发布验收仍待完成。
 > 详见[能力与验证状态](#能力与验证状态)。
-
-| 绘制与建模 | 检查与恢复 | 保存与导出 |
-| :--- | :--- | :--- |
-| 创建草图、绘制直线与矩形、拉伸实体。 | 查询实体和特征，撤销操作并适配视图。 | 打开和保存 NX 零件，导出 STEP 文件。 |
 
 ## 工作原理
 
@@ -173,9 +172,12 @@ MCP 测量 API 仍处于[方案设计阶段](docs/inspection-contract.md)。
 
 ## NX MCP Copilot
 
-这个预览版在交互式 NX 中提供中文浮动窗口，保留原有 16 个默认 MCP 工具。
+这个预览版在交互式 NX 中提供中英文浮动窗口，保留原有 16 个默认 MCP 工具。
 面板可查看近期调用、工作部件统计和当前选择。选中一个实体可测量 WCS 包围盒和体积，
 选中两个实体可测量最小距离，还能输入目标值和绝对公差逐项核验。
+
+首次打开默认显示中文。点击右上角 **English** 切换到英文，点击 **中文** 切回，面板会记住上次选择。
+确认切换后面板会重新打开，清空输入、对话和模型设置，并移除面板内的“撤销本次底板”按钮。NX 模型保持不变。
 
 1. 在 PowerShell 7 中使用本机 NX 安装路径编译可选版本。
 

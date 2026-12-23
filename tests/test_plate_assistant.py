@@ -108,8 +108,11 @@ def test_invalid_endpoint(url):
         assistant.endpoint(url)
 
 
-def test_worker_stdio(tmp_path):
+@pytest.mark.parametrize("language, message", [(None, "无法提取"), ("en", "Cannot extract")])
+def test_worker_stdio(tmp_path, language, message):
     request = {"base": "http://remote.invalid", "model": "test", "key": "private", "prompt": "part"}
+    if language:
+        request["language"] = language
     result = subprocess.run(
         [sys.executable, "-I", "-S", "-X", "utf8", str(Path(assistant.__file__).resolve())],
         input=json.dumps(request),
@@ -120,11 +123,12 @@ def test_worker_stdio(tmp_path):
         timeout=10,
         check=True,
     )
-    assert json.loads(result.stdout)["error"]
+    assert message in json.loads(result.stdout)["error"]
     assert "private" not in result.stdout + result.stderr
 
 
-def test_local_provider_request_and_fixed_probe():
+@pytest.mark.parametrize("language, probe", [("zh", assistant.TEST), ("en", assistant.TEST_EN)])
+def test_local_provider_request_and_fixed_probe(language, probe):
     from http.server import BaseHTTPRequestHandler, HTTPServer
     from threading import Thread
 
@@ -146,16 +150,18 @@ def test_local_provider_request_and_fixed_probe():
             base = f"http://127.0.0.1:{server.server_port}/v1/"
             draft = {"length": "55", "width": "42", "thickness": ""}
             for test in [False, True]:
-                result = assistant.propose(base, "fixture", "dummy-token", "底板", test, draft)
+                result = assistant.propose(
+                    base, "fixture", "dummy-token", "底板", test, draft, language
+                )
                 assert result == {"length": "100", "width": "60", "thickness": "20"}
         finally:
             server.shutdown()
             thread.join(timeout=2)
-    for (path, auth, payload), prompt in zip(calls, ["底板", assistant.TEST], strict=True):
+    for (path, auth, payload), prompt in zip(calls, ["底板", probe], strict=True):
         assert path == "/v1/chat/completions"
         assert auth == "Bearer dummy-token"
         assert payload["model"] == "fixture"
         assert payload["messages"][-1]["content"] == prompt
-        assert ("55" in json.dumps(payload["messages"])) == (prompt != assistant.TEST)
+        assert ("55" in json.dumps(payload["messages"])) == (prompt != probe)
         assert payload["tool_choice"]["function"]["name"] == "propose_plate"
         assert "dummy-token" not in json.dumps(payload)

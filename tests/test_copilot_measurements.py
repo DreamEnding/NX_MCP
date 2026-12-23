@@ -23,6 +23,7 @@ def test_copilot_measurements(tmp_path):
             "/langversion:5",
             "/codepage:65001",
             f"/out:{exe}",
+            root / "nx_gui_bridge/UiText.cs",
             root / "nx_gui_bridge/PanelMeasurement.cs",
             root / "nx_gui_bridge/PlatePlan.cs",
             root / "tests/panel_measurement_harness.cs",

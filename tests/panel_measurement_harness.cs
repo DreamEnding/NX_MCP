@@ -165,5 +165,23 @@ class MeasurementTests
         Check("无效", a);
         part.PartUnits = BasePart.Units.Unknown;
         Check("单位未知", a);
+        string path = System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "language.txt");
+        UiText.Load(path);
+        if (UiText.English || !UiText.Switch(path)) throw new Exception("default language");
+        UiText.Load(path);
+        if (!UiText.English) throw new Exception("English preference");
+        Check("Unknown units", a);
+        Compare(12.5, "13", "0.5", false, "Pass");
+        Compare(12.5, "13", "0.49", false, "Fail");
+        Compare(1, "", "", false, "Skipped");
+        Compare(1, "", "1", false, "Invalid");
+        part.PartUnits = BasePart.Units.Millimeters;
+        Check("Minimum distance 0 mm", a, b);
+        if (!UiText.Switch(path)) throw new Exception("switch back");
+        UiText.Load(path);
+        Check("最小距离 0 mm", a, b);
+        System.IO.File.WriteAllText(path, "unknown");
+        UiText.Load(path);
+        if (UiText.English) throw new Exception("invalid language");
     }
 }

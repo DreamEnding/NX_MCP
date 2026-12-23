@@ -11,6 +11,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 
 FIELDS = ("length", "width", "thickness")
 HOLES = ("diameter", "margin")
+TEST_EN = "Create a rectangular plate 100 mm long, 60 mm wide and 20 mm thick."
 TEST = "创建长 100 mm、宽 60 mm、厚 20 mm 的矩形底板。"
 SYSTEM = """Extract only a single rectangular plate, centered on XY, extruded along +Z.
 Use millimeters. Bare dimensions mean mm, in length (X), width (Y), thickness (Z) order.
@@ -118,12 +119,14 @@ def propose(
     prompt: str,
     test: bool = False,
     draft: dict[str, str] | None = None,
+    language: str = "zh",
 ) -> dict[str, str]:
     url = endpoint(base)
     if not model.strip() or (not test and not prompt.strip()) or len(prompt) > 2000:
         raise ValueError("missing model or prompt")
     if test:
         draft = None
+        prompt = TEST_EN if language == "en" else TEST
     instruction = SYSTEM
     if draft is not None:
         if not isinstance(draft, dict) or set(draft) not in (set(FIELDS), set(FIELDS + HOLES)):
@@ -143,7 +146,7 @@ def propose(
         "model": model,
         "messages": [
             {"role": "system", "content": instruction},
-            {"role": "user", "content": TEST if test else prompt},
+            {"role": "user", "content": prompt},
         ],
         "tools": [TOOL],
         "tool_choice": {"type": "function", "function": {"name": "propose_plate"}},
@@ -165,15 +168,31 @@ def propose(
 
 
 def main() -> None:
+    english = False
     try:
-        result = propose(**json.load(sys.stdin))
+        request = json.load(sys.stdin)
+        english = request.get("language") == "en"
+        result = propose(**request)
     except HTTPError as error:
-        result = {"error": f"模型服务返回 HTTP {error.code}，请检查地址、模型和密钥。"}
+        result = {
+            "error": f"HTTP {error.code}. Check the URL, model and API key."
+            if english
+            else f"模型服务返回 HTTP {error.code}，请检查地址、模型和密钥。"
+        }
     except OSError:
-        result = {"error": "连接失败或超时，请检查模型服务和代理。"}
+        result = {
+            "error": "Connection failed or timed out. Check the service and proxy."
+            if english
+            else "连接失败或超时，请检查模型服务和代理。"
+        }
     except Exception:
         result = {
-            "error": "无法提取，请检查地址、工具调用支持和需求。仅支持矩形底板和四角等距通孔。"
+            "error": (
+                "Cannot extract dimensions. Check the URL, tool support and request. "
+                "Only rectangular plates with optional symmetric corner holes are supported."
+            )
+            if english
+            else "无法提取，请检查地址、工具调用支持和需求。仅支持矩形底板和四角等距通孔。"
         }
     print(json.dumps(result))
 

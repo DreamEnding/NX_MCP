@@ -65,40 +65,46 @@ and `nx_mcp_copilot.men` together in the custom directory's `startup` folder.
 Use **Help > NX MCP Copilot** to reopen the window in that configuration.
 Closing the window leaves the bridge running.
 
-For **底板对话**, keep the generated `assistant/` directory beside the
+For **Plate chat**, keep the generated `assistant/` directory beside the
 DLL. The optional build copies the standalone Python worker there and records
 the build machine's Python path in `assistant/python.txt` when available.
 On another machine, set `NX_MCP_COPILOT_PYTHON` to the absolute path of a
 trusted Python 3.10+ interpreter before starting NX. This overrides the
 path file. The manual form works without the worker.
 
-The Chinese-language monitor shows the work part, native units, current NX
+The panel starts in Chinese. Click **English** at the top right to switch, or
+**中文** to switch back. Confirming reopens the panel and clears its inputs,
+chat, model settings and **Undo plate** button. The NX model stays unchanged.
+The preference is saved in `%LOCALAPPDATA%\nx-mcp\copilot-language.txt`.
+The instructions below use English labels.
+
+The bilingual monitor shows the work part, native units, current NX
 selection count and the object type for a single selection. These are
 read-only UI details. Selection does not grant access to objects through MCP.
 The model summary counts solid bodies, features and sketches in the work
 part and displays the local time of the count. It refreshes on part changes
-and after modeling calls. After manual NX edits, click **刷新统计** to
+and after modeling calls. After manual NX edits, click **Refresh stats** to
 recount. Large collections are not enumerated on every timer tick.
 
 ### Create a rectangular plate
 
-**矩形底板** is an opt-in modeling workflow in the Copilot build. It writes
+**Plate** is an opt-in modeling workflow in the Copilot build. It writes
 to the work part only after confirmation. It adds no remote MCP commands.
 
 1. Open a disposable, standalone millimeter part inside the configured
    workspace. It must be the displayed work part with no bodies, sketches,
    active sketch or outstanding MCP undo marks. Align the WCS with the
    absolute frame.
-2. Choose **矩形底板**, enter positive X length, Y width and Z thickness
-   in mm using a decimal point, then choose **预览方案**. This shows the
+2. Choose **Plate**, enter positive X length, Y width and Z thickness
+   in mm using a decimal point, then choose **Preview plan**. This shows the
    part name, dimensions and expected volume. Editing any field requires
    another preview.
-3. Choose **确认创建底板** to draw a rectangle centered on the XY origin,
+3. Choose **Create plate** to draw a rectangle centered on the XY origin,
    finish its sketch and extrude along +Z. The panel checks the sole solid's
    bounding-box minimum and extents within 0.000001 mm and volume within
    0.001 mm³. These are prototype checks for a rectangular solid. A failed
    operation or check triggers rollback. The workflow does not save the part.
-4. **撤销本次底板** returns to the single NX undo mark before the sketch.
+4. **Undo plate** returns to the single NX undo mark before the sketch.
    This action is separate from the remote `nx_undo` history. Use it before
    other edits. Changing parts, modifying the model through the bridge or
    exporting STEP via MCP resets the panel's undo action. The workflow also
@@ -113,7 +119,7 @@ features. The dimensions are creation inputs, not linked NX Expressions.
 
 ### Add four corner through holes
 
-Check **四角通孔** and enter **孔径** (diameter) and **孔心边距** (distance
+Check **Corner through holes** and enter **Diameter** (diameter) and **Center to edge** (distance
 from each hole center to both adjacent edges). For diameter D and margin M,
 require D < 2M and 2M + D < min(length, width). These checks prevent circles
 from touching or overlapping each other or the outer profile.
@@ -128,28 +134,28 @@ or Pattern features. Threaded, counterbored and blind holes are unsupported.
 
 ### Draft a plate over several turns
 
-1. In **矩形底板**, open **底板对话**. Enter a trusted Chat Completions
+1. In **Plate**, open **Plate chat**. Enter a trusted Chat Completions
    base URL including its API prefix (for example `http://127.0.0.1:8080/v1`),
    a model identifier and an optional API key. The worker appends
    `/chat/completions`. Remote endpoints require HTTPS. HTTP is limited to
    loopback. Redirects are refused.
-2. **测试连接** sends a fixed 100 × 60 × 20 mm example and verifies the
+2. **Test connection** sends a fixed 100 × 60 × 20 mm example and verifies the
    returned function arguments. The provider must support a named tool
    choice and nullable numeric fields. A provider may bill this request.
-3. Choose **进入对话**, type “长 120、宽 75 的底板” and click **发送**.
-   The panel asks for missing dimensions. Reply “厚 8 mm”, then try
-   “只把宽度改成 90”. Each turn updates one draft. Fields returned as
-   null keep their previous values. **新对话** clears the draft and local
+3. Choose **Open chat**, type “A plate 120 mm long and 75 mm wide” and click **Send**.
+   The panel asks for missing dimensions. Reply “8 mm thick”, then try
+   “Change only the width to 90 mm”. Each turn updates one draft. Fields returned as
+   null keep their previous values. **New chat** clears the draft and local
    transcript. Use it before describing a different plate.
-4. Choose **手动补全** for an incomplete proposal or **查看方案** for a
+4. Choose **Complete** for an incomplete proposal or **Review plan** for a
    complete one. Check the part, dimensions, direction and expected
    volume. The example should be 120 × 90 × 8 mm and 86400 mm³.
-   Only **确认创建底板** runs the modeling workflow. Editing the numeric
+   Only **Create plate** runs the modeling workflow. Editing the numeric
    form clears the chat draft and requires another preview. Models can
    miss unsupported requirements or infer incorrect dimensions.
 
-For a four-hole draft, try “120 × 80 × 10 mm 底板，四角开 Ø9 通孔” followed
-by “孔心边距 12 mm”. Check the hole option and all five dimensions before
+For a four-hole draft, try “120 × 80 × 10 mm plate with Ø9 mm through holes at all four corners” followed
+by “12 mm from each hole center to the edges”. Check the hole option and all five dimensions before
 confirming. The model can request removal of the four holes from the draft.
 This does not change an existing model.
 
@@ -162,14 +168,14 @@ text unless the selected provider is approved for it.
 
 The worker runs outside NX and receives one request via standard input.
 The panel does not persist credentials. Changing the base URL clears the
-key. Closing the panel discards settings. **停止** cancels local processing
+key. Closing the panel discards settings. **Stop** cancels local processing
 and ignores late results. It cannot recall a request already sent. Switching
 work parts clears the dimensions and cancels an outstanding proposal.
-After a failed request, return via **手动填写** to use the manual form.
+After a failed request, return via **Manual entry** to use the manual form.
 
 ### Measure geometry in the window
 
-Click **测量** to read the current selection while NX is idle. The panel
+Click **Measure** to read the current selection while NX is idle. The panel
 uses NXOpen directly on the UI thread. This optional display does not
 register any MCP tools or change the certified inspection contract.
 
@@ -184,7 +190,7 @@ The window uses `AskBoundingBoxExact` with the current WCS and a temporary
 `NewMassProperties` measurement with accuracy 0.999. Rotating the WCS can
 change the displayed extents. They must not be interpreted as absolute-frame
 coordinates. Results are snapshots. After manual edits or WCS changes,
-click **重新测量**. The time on the button indicates the last measurement
+click **Measure again**. The time on the button indicates the last measurement
 attempt. Changing parts or selections, refreshing counts or running a
 modeling command clears the previous result.
 
@@ -197,7 +203,7 @@ Select both solids and expect 5 mm.
 
 ### Compare a measurement with design targets
 
-After **测量**, click **核对目标**. Enter a target and an absolute tolerance
+After **Measure**, click **Check targets**. Enter a target and an absolute tolerance
 for each dimension you want to check. The single-body view uses WCS X, Y, Z
 and volume. The two-body view uses minimum distance. Each tolerance uses
 the unit on its row, including cubic units for volume. Enter unsigned decimal
@@ -208,18 +214,18 @@ The panel compares the measurement snapshot with the targets as you type.
 The signed deviation is measured value minus target. A row passes when its
 absolute deviation is at most the specified tolerance. For example, with
 12.5 mm measured, a 13 mm target and 0.001 mm tolerance, Z shows −0.5 mm
-and **超差**. A passing row only confirms the quantity on that row.
+and **Fail**. A passing row only confirms the quantity on that row.
 
-**调用记录** returns to history. **重新测量** updates the snapshot while
+**Call history** returns to history. **Measure again** updates the snapshot while
 retaining targets for the same context. After manual edits or WCS changes,
-remeasure before using a result. **刷新统计** clears the comparison, as do
+remeasure before using a result. **Refresh stats** clears the comparison, as do
 selection or work-part changes and loss of the current reading. Targets
 are local to the panel and do not modify the model.
 
 ### Call history
 
 The history shows the latest 30 dispatched calls for this bridge session.
-Use **只看异常** to see failures and timeouts, including calls that completed
+Use **Errors only** to see failures and timeouts, including calls that completed
 after the client timed out. Hover over a row to see the full error code.
 The monitor keeps no arguments or result payloads. Timings
 include queue time. A client timeout can precede a later NX result. A

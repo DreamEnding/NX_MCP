@@ -1,5 +1,6 @@
 using System;
 using System.Drawing;
+using System.IO;
 using System.Windows.Forms;
 using NXOpen;
 using NXOpen.MenuBar;
@@ -9,6 +10,9 @@ namespace NxMcp.GuiBridge
 {
     internal sealed class CopilotPanel : Form
     {
+        private static readonly string LanguagePath = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "nx-mcp", "copilot-language.txt");
         private static CopilotPanel instance;
         private readonly Label status = new Label();
         private readonly Label part = new Label();
@@ -24,7 +28,9 @@ namespace NxMcp.GuiBridge
         private readonly PlateForm plateForm = new PlateForm();
         private readonly TargetCheck check = new TargetCheck();
         private readonly Label result = new Label();
-        private const string MeasureHint = "单个实体测尺寸和体积，两个实体测最小距离。";
+        private readonly string MeasureHint = UiText.Pick(
+            "单个实体测尺寸和体积，两个实体测最小距离。",
+            "Select one solid for size and volume, or two for minimum distance.");
         private string selectionKey;
         private Tag countedPart = NXOpen.Tag.Null;
         private int countedRevision = -1;
@@ -52,6 +58,7 @@ namespace NxMcp.GuiBridge
             {
                 if (instance == null || instance.IsDisposed)
                 {
+                    UiText.Load(LanguagePath);
                     instance = new CopilotPanel();
                     NXOpenUI.FormUtilities.ReparentForm(instance);
                     instance.Show();
@@ -85,6 +92,26 @@ namespace NxMcp.GuiBridge
             base.Dispose(disposing);
         }
 
+        private void SwitchLanguage(object sender, EventArgs args)
+        {
+            if (refreshing) return;
+            string message = UiText.Pick(
+                "切换到 English 并重新打开面板？\n这会停止助手请求，清空输入和模型设置，并移除面板内的底板撤销按钮。NX 模型不变。",
+                "Switch to 中文 and reopen the panel?\nThis stops assistant requests, clears inputs and settings, " +
+                "and removes the panel's Undo plate button. The NX model stays unchanged.");
+            if (MessageBox.Show(this, message, Text, MessageBoxButtons.OKCancel,
+                MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
+            if (!UiText.Switch(LanguagePath))
+            {
+                MessageBox.Show(this, UiText.Pick("无法保存语言设置。", "Cannot save language settings."), Text);
+                return;
+            }
+            var bounds = Bounds;
+            Dispose();
+            Open();
+            if (instance != null) instance.Bounds = bounds;
+        }
+
         private CopilotPanel()
         {
             Text = "NX MCP Copilot";
@@ -97,9 +124,14 @@ namespace NxMcp.GuiBridge
             BackColor = Color.FromArgb(242, 246, 249);
             ForeColor = Color.FromArgb(27, 49, 67);
 
-            status.Dock = DockStyle.Top;
-            status.Height = line + 14;
-            status.Text = "正在检查 NX 连接…";
+            var bar = new Panel { Dock = DockStyle.Top, Height = line + 14 };
+            var language = new Button { Text = UiText.Pick("English", "中文"),
+                AccessibleName = UiText.Pick("切换语言", "Switch language"), Dock = DockStyle.Right,
+                Width = TextRenderer.MeasureText("English", Font).Width + 30 };
+            language.Click += SwitchLanguage;
+            status.Dock = DockStyle.Fill;
+            bar.Controls.AddRange(new Control[] { status, language });
+            status.Text = UiText.Pick("正在检查 NX 连接…", "Checking NX connection…");
             var model = new Panel { Dock = DockStyle.Top, Height = 5 * line + 86,
                 BackColor = Color.White, Padding = new Padding(12) };
             var heading = new Panel { Dock = DockStyle.Top, Height = line + 16 };
@@ -107,20 +139,20 @@ namespace NxMcp.GuiBridge
             part.TextAlign = ContentAlignment.MiddleLeft;
             part.AutoEllipsis = true;
             part.UseMnemonic = false;
-            refresh.Text = "刷新统计";
+            refresh.Text = UiText.Pick("刷新统计", "Refresh stats");
             refresh.Dock = DockStyle.Right;
-            refresh.Width = TextRenderer.MeasureText(refresh.Text, Font).Width + 30;
+            refresh.Width = TextRenderer.MeasureText(UiText.Pick("刷新统计", "Measure again"), Font).Width + 30;
             refresh.Enabled = false;
             refresh.Click += delegate { countedRevision = -1; timer.Start(); RefreshPanel(null, EventArgs.Empty); };
-            plate.Text = "矩形底板";
+            plate.Text = UiText.Pick("矩形底板", "Plate");
             plate.Dock = DockStyle.Right;
             plate.Width = refresh.Width;
             plate.Enabled = false;
             plate.Click += delegate {
                 check.Visible = false;
-                compare.Text = "核对目标";
+                compare.Text = UiText.Pick("核对目标", "Check targets");
                 plateForm.Visible = !plateForm.Visible;
-                plate.Text = plateForm.Visible ? "调用记录" : "矩形底板";
+                plate.Text = plateForm.Visible ? UiText.Pick("调用记录", "Call history") : UiText.Pick("矩形底板", "Plate");
             };
             plateForm.Execute = ExecutePlate;
             heading.Controls.AddRange(new Control[] { part, plate, refresh });
@@ -129,7 +161,7 @@ namespace NxMcp.GuiBridge
             summary.TextAlign = selection.TextAlign = ContentAlignment.MiddleLeft;
             selection.ForeColor = Color.SlateGray;
             var inspection = new Panel { Dock = DockStyle.Top, Height = 2 * line + 22 };
-            measure.Text = "测量";
+            measure.Text = UiText.Pick("测量", "Measure");
             measure.Enabled = false;
             measure.Dock = DockStyle.Right;
             measure.Width = refresh.Width;
@@ -141,23 +173,25 @@ namespace NxMcp.GuiBridge
             inspection.Controls.AddRange(new Control[] { result, measure });
             var selected = new Panel { Dock = DockStyle.Top, Height = line + 12 };
             selection.Dock = DockStyle.Fill;
-            compare.Text = "核对目标";
+            compare.Text = UiText.Pick("核对目标", "Check targets");
             compare.Enabled = false;
             compare.Width = refresh.Width;
             compare.Dock = DockStyle.Right;
             compare.Click += delegate {
                 plateForm.Visible = false;
-                plate.Text = "矩形底板";
+                plate.Text = UiText.Pick("矩形底板", "Plate");
                 check.Visible = !check.Visible;
-                compare.Text = check.Visible ? "调用记录" : "核对目标";
+                compare.Text = check.Visible ? UiText.Pick("调用记录", "Call history") : UiText.Pick("核对目标", "Check targets");
             };
             selected.Controls.AddRange(new Control[] { selection, compare });
             model.Controls.AddRange(new Control[] { inspection, selected, summary, heading });
 
             var tools = new Panel { Dock = DockStyle.Top, Height = line + 24 };
-            var title = new Label { Text = "外部 MCP  ·  最近 30 次调用", Dock = DockStyle.Fill,
+            var title = new Label { Text = UiText.Pick(
+                "外部 MCP  ·  最近 30 次调用",
+                "External MCP  ·  Last 30 calls"), Dock = DockStyle.Fill,
                 TextAlign = ContentAlignment.MiddleLeft };
-            errors.Text = "只看异常";
+            errors.Text = UiText.Pick("只看异常", "Errors only");
             errors.Dock = DockStyle.Right;
             errors.Width = TextRenderer.MeasureText(errors.Text, Font).Width + 36;
             errors.CheckedChanged += delegate { ShowHistory(BridgeHost.Dispatcher); };
@@ -168,9 +202,9 @@ namespace NxMcp.GuiBridge
             calls.HeaderStyle = ColumnHeaderStyle.Nonclickable;
             calls.BorderStyle = BorderStyle.None;
             calls.ShowItemToolTips = true;
-            calls.Columns.Add("命令", 169);
-            calls.Columns.Add("状态", TextRenderer.MeasureText("NX_TOOL_NOT_FOUND", Font).Width + 12);
-            calls.Columns.Add("耗时", TextRenderer.MeasureText("999.99 s", Font).Width + 12, HorizontalAlignment.Right);
+            calls.Columns.Add(UiText.Pick("命令", "Command"), 169);
+            calls.Columns.Add(UiText.Pick("状态", "Status"), TextRenderer.MeasureText("NX_TOOL_NOT_FOUND", Font).Width + 12);
+            calls.Columns.Add(UiText.Pick("耗时", "Duration"), TextRenderer.MeasureText("999.99 s", Font).Width + 12, HorizontalAlignment.Right);
             calls.Resize += delegate {
                 calls.Columns[0].Width = Math.Max(130, calls.ClientSize.Width -
                     calls.Columns[1].Width - calls.Columns[2].Width - 3);
@@ -181,7 +215,7 @@ namespace NxMcp.GuiBridge
             empty.ForeColor = Color.SlateGray;
             var history = new Panel { Dock = DockStyle.Fill };
             history.Controls.AddRange(new Control[] { empty, calls, tools });
-            Controls.AddRange(new Control[] { plateForm, check, history, model, status });
+            Controls.AddRange(new Control[] { plateForm, check, history, model, bar });
             timer.Tick += RefreshPanel;
         }
 
@@ -189,7 +223,7 @@ namespace NxMcp.GuiBridge
         {
             var dispatcher = BridgeHost.Dispatcher;
             if (refreshing || dispatcher == null || !plate.Enabled)
-                throw new InvalidOperationException("请等待 NX 就绪。");
+                throw new InvalidOperationException(UiText.Pick("请等待 NX 就绪。", "Wait for NX to be ready."));
             refreshing = true;
             try
             {
@@ -205,10 +239,11 @@ namespace NxMcp.GuiBridge
 
         private static string Phase(string phase)
         {
+            if (UiText.English) return phase;
             switch (phase)
             {
                 case "Queued": return "排队中";
-                case "Waiting": return "等待 NX";
+                case "Waiting": return UiText.Pick("等待 NX", "Waiting for NX");
                 case "Running": return "执行中";
                 case "Completed": return "已完成";
                 case "Unknown": return "结果未知";
@@ -223,7 +258,11 @@ namespace NxMcp.GuiBridge
         private void ShowHistory(MainThreadDispatcher dispatcher)
         {
             var rows = dispatcher == null ? new CallHistory.Row[0] : dispatcher.History.Snapshot(errors.Checked);
-            empty.Text = errors.Checked ? "最近的调用中没有异常" : "等待外部 MCP 客户端发起调用";
+            empty.Text = errors.Checked ? UiText.Pick(
+                "最近的调用中没有异常",
+                "No recent errors") : UiText.Pick(
+                "等待外部 MCP 客户端发起调用",
+                "Waiting for an MCP client call");
             empty.Visible = rows.Length == 0;
             calls.Visible = rows.Length != 0;
             for (int i = 0; i < rows.Length; i++)
@@ -235,7 +274,7 @@ namespace NxMcp.GuiBridge
                     calls.Items.Insert(i, item);
                 }
                 var current = calls.Items[i];
-                string phase = Phase(row.Phase) + (row.TimedOut ? "（客户端超时）" : "");
+                string phase = Phase(row.Phase) + (row.TimedOut ? UiText.Pick("（客户端超时）", " (client timeout)") : "");
                 string duration = row.Milliseconds < 1000 ? row.Milliseconds + " ms" :
                     (row.Milliseconds / 1000.0).ToString("0.00") + " s";
                 if (current.SubItems[1].Text != phase)
@@ -252,9 +291,9 @@ namespace NxMcp.GuiBridge
         private void ClearReading()
         {
             compare.Enabled = false;
-            compare.Text = "核对目标";
+            compare.Text = UiText.Pick("核对目标", "Check targets");
             check.Visible = false;
-            measure.Text = "测量";
+            measure.Text = UiText.Pick("测量", "Measure");
         }
 
         private void Unavailable(string message)
@@ -276,17 +315,17 @@ namespace NxMcp.GuiBridge
             Part work = Session.GetSession().Parts.Work;
             if (work == null)
             {
-                Unavailable("●  Bridge 已连接    /    NX 就绪");
-                part.Text = "无工作部件";
-                summary.Text = "在 NX 中打开或新建部件后查看统计。";
+                Unavailable(UiText.Pick("●  Bridge 已连接    /    NX 就绪", "●  Bridge connected    /    NX ready"));
+                part.Text = UiText.Pick("无工作部件", "No work part");
+                summary.Text = UiText.Pick("在 NX 中打开或新建部件后查看统计。", "Open or create an NX part to see statistics.");
                 return;
             }
-            status.Text = "●  Bridge 已连接    /    NX 就绪";
+            status.Text = UiText.Pick("●  Bridge 已连接    /    NX 就绪", "●  Bridge connected    /    NX ready");
             status.ForeColor = Color.Teal;
             refresh.Enabled = true;
             measure.Enabled = true;
             string units = work.PartUnits == BasePart.Units.Millimeters ? "mm" :
-                work.PartUnits == BasePart.Units.Inches ? "inch" : "单位未知";
+                work.PartUnits == BasePart.Units.Inches ? "inch" : UiText.Pick("单位未知", "Unknown units");
             part.Text = work.Leaf + "  ·  " + units;
             plate.Enabled = plateForm.Enabled = units == "mm";
             plateForm.SetContext(work.Tag, revision, work.Leaf);
@@ -296,7 +335,9 @@ namespace NxMcp.GuiBridge
                 result.Text = MeasureHint;
                 int solids = 0;
                 foreach (Body body in work.Bodies) if (body.IsSolidBody) solids++;
-                summary.Text = string.Format("实体 {0}     特征 {1}     草图 {2}      ·     {3:HH:mm:ss}",
+                summary.Text = string.Format(UiText.Pick(
+                    "实体 {0}     特征 {1}     草图 {2}      ·     {3:HH:mm:ss}",
+                    "Solids {0}     Features {1}     Sketches {2}      ·     {3:HH:mm:ss}"),
                     solids, work.Features.ToArray().Length, work.Sketches.ToArray().Length, DateTime.Now);
                 countedPart = work.Tag;
                 countedRevision = revision;
@@ -314,7 +355,7 @@ namespace NxMcp.GuiBridge
                 result.Text = MeasureHint;
             }
             string kind = count == 1 && first != null ? "  ·  " + first.GetType().Name : "";
-            selection.Text = count == 0 ? "当前未选择对象" : "NX 已选择 " + count + " 个对象" + kind;
+            selection.Text = count == 0 ? UiText.Pick("当前未选择对象", "Nothing selected") : UiText.Pick("NX 已选择 ", "Selected: ") + count + UiText.Pick(" 个对象", "") + kind;
             if (!measureNow) return;
             var bodies = new Body[Math.Min(count, 3)];
             if (count > 0) bodies[0] = first as Body;
@@ -329,12 +370,12 @@ namespace NxMcp.GuiBridge
                     check.SetReading(values, units, !compare.Enabled);
                     compare.Enabled = true;
                 }
-                measure.Text = "重新测量\n" + DateTime.Now.ToString("HH:mm:ss");
+                measure.Text = UiText.Pick("重新测量\n", "Measure again\n") + DateTime.Now.ToString("HH:mm:ss");
             }
             catch (NXException error)
             {
                 ClearReading();
-                result.Text = "NX 测量失败，错误码 " + error.ErrorCode;
+                result.Text = UiText.Pick("NX 测量失败，错误码 ", "NX measurement failed. Error code ") + error.ErrorCode;
                 BridgeHost.Log("Copilot measurement: " + error.ErrorCode);
             }
         }
@@ -349,7 +390,9 @@ namespace NxMcp.GuiBridge
                 ShowHistory(dispatcher);
                 if (dispatcher == null)
                 {
-                    Unavailable("Bridge 未启动，请先启动 NX MCP 插件");
+                    Unavailable(UiText.Pick(
+                        "Bridge 未启动，请先启动 NX MCP 插件",
+                        "Start the NX MCP add-in to connect the bridge."));
                     return;
                 }
                 if (!dispatcher.Executing)
@@ -362,13 +405,15 @@ namespace NxMcp.GuiBridge
                         return;
                     }
                 }
-                Unavailable("●  Bridge 已连接    /    等待 NX 完成当前操作");
+                Unavailable(UiText.Pick(
+                    "●  Bridge 已连接    /    等待 NX 完成当前操作",
+                    "●  Bridge connected    /    Waiting for NX"));
             }
             catch (Exception error)
             {
                 timer.Stop();
                 BridgeHost.Log("Copilot refresh: " + error.Message);
-                Unavailable("读取失败，请点击刷新重试");
+                Unavailable(UiText.Pick("读取失败，请点击刷新重试", "Could not read NX data. Click Refresh stats to retry."));
                 refresh.Enabled = true;
             }
             finally { refreshing = false; }
