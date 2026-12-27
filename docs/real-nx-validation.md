@@ -1,5 +1,33 @@
 # Real NX validation gate
 
+## Development validation on NX 2506.4021 (2026-12-27)
+
+The [combined regression](m2-status.md) and [process restart tests](m1-status.md)
+passed on both development bridges. All evidence was collected from an
+uncommitted tree based on `618da9b`. The release gate still requires the
+same reviewed, clean candidate on Python batch/NX2506 and C# GUI/NX2206.
+
+To reproduce the combined suite, use a fresh workspace and dedicated empty
+session for each bridge. Before starting NX, set `NX_MCP_ENABLE_MECHANICAL=1`
+in the bridge environment. Follow the bridge setup below. In the sidecar
+shell, choose the expected implementation and run from the repository root.
+
+```powershell
+$env:NX_MCP_EXPECTED_BRIDGE = "python_batch" # or csharp_gui
+$env:NX_MCP_REAL_NX = "1"
+$env:NX_MCP_ENABLE_MECHANICAL = "1"
+$env:NX_MCP_ENABLE_INSPECTION = "1"
+$env:NX_MCP_REAL_NX_ITERATIONS = "20"
+$env:NX_MCP_REAL_NX_RUN_PREFIX = "acceptance"
+python -m pytest -q -p no:cacheprovider -m real_nx tests/test_real_nx.py tests/test_mechanical.py --junitxml="$env:NX_MCP_WORKSPACE/acceptance.xml"
+if ($LASTEXITCODE) { throw "Combined real-NX checks failed" }
+```
+
+Confirm 25 passes and zero skips in the report. Use the fresh
+`acceptance/run-01.stp` for [independent STEP](inspection-contract.md#run-the-opt-in-checks)
+and [USD](usd-validation.md) validation. The [mechanical summary](mechanical.md#scenario-report)
+expects a separate mechanical-only JUnit file.
+
 ## NX 2212 community report (2026-11-10)
 
 On NX 2212.3000 with embedded Python 3.10.6, a contributor ran the opt-in
@@ -11,7 +39,7 @@ See [issue #19](https://github.com/DreamEnding/NX_MCP/issues/19).
 
 ## M1 development validation (2026-09-30)
 
-The current development tree passed the NX2506 (`2506.4021`) Python batch
+The September development tree passed the NX2506 (`2506.4021`) Python batch
 acceptance: 20 block iterations, independent sketch-line validation, negative
 cases and two-process restart. The evidence explicitly records `git_dirty:true`
 at base commit `5a404c9`; it does not certify that base commit or a release tag.
@@ -86,6 +114,28 @@ server. The historical SDK 1.27.0 acceptance and the runtime-only probe above
 do not certify the upgraded end-to-end workflow. The internal bridge remains
 protocol v1 and does not depend on the SDK. Repeat this gate before release;
 see `migration-mcp-sdk-2.md` for setup and protocol compatibility.
+
+## Principal plane checks
+
+Use a dedicated empty NX session, a fresh workspace and the opt-in inspection
+tools. Set `NX_MCP_REAL_NX=1`, `NX_MCP_ENABLE_INSPECTION=1` and
+`NX_MCP_EXPECTED_BRIDGE` to the actual implementation. Run
+`python -m pytest -q -s -p no:cacheprovider tests/test_real_nx.py -k sketch_frame`.
+Repeat with the second bridge. The six cases create the same profile twice
+on each plane, first by rectangle and then by four individual lines.
+
+| Plane | Local +u / +v | Forward | Absolute min (mm) | Absolute max (mm) |
+| --- | --- | --- | --- | --- |
+| XY | +X / +Y | +Z | (2, 3, 0) | (19, 10, 4) |
+| XZ | +X / −Z | +Y | (2, 0, −10) | (19, 4, −3) |
+| YZ | +Y / +Z | +X | (0, 2, 3) | (4, 19, 10) |
+
+The local corners are (2, 3) and (19, 10). A 4 mm extrusion gives 476 mm³.
+Check both absolute extrema within 1e-6 mm and volume within 1e-3 mm³.
+On NX 2506.4021 setting only `PlaneReference` silently created XY geometry
+for XZ and YZ. The bridges supply `SketchInPlaceBuilder.Csystem` with an
+explicit frame, let NX infer the attachment and check the committed frame
+before activation. Forcing `PlaneOption.NewCsys` caused NX error 1720044.
 
 ## Record before testing
 
@@ -205,6 +255,15 @@ if ($LASTEXITCODE -ne 0) { throw "GUI evidence collection failed." }
 $env:NX_MCP_REAL_NX_GUI_RESTART = "1"
 python -m pytest -s -q -p no:cacheprovider -m real_nx tests/test_real_nx_restart.py::test_real_nx_gui_client_reconnects_after_operator_restart --junitxml="$env:NX_MCP_WORKSPACE/restart.xml"
 ```
+
+On a dedicated idle Windows workstation, PowerShell 7.4+ can drive the same
+GUI restart prompts with two isolated GUI processes. From the checkout run
+`./tests/run_gui_restart.ps1 -NxRoot $env:UGII_BASE_DIR -Python .venv/Scripts/python.exe`.
+The script builds a fresh startup DLL, uses a process-local custom directory,
+waits for the observer's disconnect check before launching the second process,
+and requests normal shutdown of each process it started. The script checks
+for one passing JUnit case. Keep the state directory and native logs private.
+An operator-run clean-candidate gate remains separate.
 
 The line test runs a separate MCP stdio client, creates a closed profile using
 four `nx_sketch_line` calls, extrudes it and checks a new body plus a nonempty

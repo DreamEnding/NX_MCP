@@ -69,9 +69,13 @@ request reception; it does not abort an executing NXOpen operation.
 
 ## Object and operation lifecycle
 
-NX objects are returned as `{id, kind, name, part_id}`. IDs map to live NXOpen
-objects inside the bridge and are invalidated when their part closes. Commands
-reject unknown, stale, or wrong-kind IDs instead of guessing by display name.
+NX objects are returned as `{id, kind, name, part_id}`. The bridge assigns an
+opaque ID to each live work part instance. NX can recycle part and sketch tags
+after a manual close, even when another file has the same name or path.
+Switching work parts invalidates the previous part's object handles and
+clears its tracked undo history. After switching back, query fresh object
+IDs. Closing and reopening creates a new part identity. Commands reject
+unknown, stale or wrong-kind IDs instead of guessing by display name.
 
 Model mutations are serialized. Each mutation creates a visible undo mark and
 rolls back to it when execution fails. Successful marks are tracked so
@@ -104,7 +108,8 @@ request. Without a work part it is `null`; the sidecar also defaults a missing
 older-bridge field to `null`. An unrecognized native unit raises
 `NX_UNSUPPORTED_UNITS`. Inputs for sketch coordinates and extrusion distance
 remain in native part units. The [inspection contract](inspection-contract.md)
-records this implemented unit contract and proposals for future measurements.
+defines absolute bounds, volume and minimum separation for explicit body IDs.
+The Copilot window reports WCS extents separately from MCP absolute bounds.
 
 Every certified MCP tool declares `readOnlyHint` and `destructiveHint`.
 Status and object lists are read-only. Save, close, STEP export and undo are
@@ -112,7 +117,15 @@ marked potentially destructive because they can replace files, discard work
 or remove model contents. View fitting changes UI state, so is not read-only.
 Annotations are client hints and do not alter validation, undo or permissions.
 
-`server.py` explicitly registers the 16 certified tools. Legacy modules under
+`server.py` exposes 16 certified tools by default. Setting
+`NX_MCP_ENABLE_INSPECTION=1` on the sidecar adds three read-only tools.
+Both bridges register separate `nx_inspect_*` commands to avoid collisions
+with legacy handlers. The opt-in tools take precedence when both modes are on.
+The [mechanical tools](mechanical.md) require `NX_MCP_ENABLE_MECHANICAL=1`
+in both processes. They reuse the same undo and object registry boundaries.
+New sketches are checked against the [principal plane frames](real-nx-validation.md#principal-plane-checks)
+before activation. A mismatched frame fails the mutation and triggers rollback.
+Legacy modules under
 `tools/` are imported only when `NX_MCP_ENABLE_EXPERIMENTAL=1` is set on both
 processes; Journal tools require `NX_MCP_ENABLE_JOURNAL=1` as well. A tool may
 join the default surface only after strict boundary tests and a real-NX

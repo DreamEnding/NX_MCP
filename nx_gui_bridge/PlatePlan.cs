@@ -7,9 +7,11 @@ namespace NxMcp.GuiBridge
     {
         internal readonly double X, Y, Z, Volume;
         internal readonly double Diameter, Margin, OffsetX, OffsetY;
+        internal readonly bool Linked;
 
-        private PlatePlan(double x, double y, double z, double diameter, double margin)
+        private PlatePlan(double x, double y, double z, double diameter, double margin, bool linked = false)
         {
+            Linked = linked;
             X = x;
             Y = y;
             Z = z;
@@ -18,6 +20,18 @@ namespace NxMcp.GuiBridge
             OffsetX = x / 2 - margin;
             OffsetY = y / 2 - margin;
             Volume = (x * y - Math.PI * diameter * diameter) * z;
+        }
+
+        internal PlatePlan WithExpressions()
+        {
+            return new PlatePlan(X, Y, Z, Diameter, Margin, true);
+        }
+
+        internal string DimensionsText()
+        {
+            return string.Format("{0} × {1} × {2} mm", X, Y, Z) +
+                (Diameter > 0 ? string.Format(UiText.Pick("，Ø{0}，边距 {1} mm", ", Ø{0}, margin {1} mm"),
+                Diameter, Margin) : "");
         }
 
         private static bool Dimension(string text, out double value)

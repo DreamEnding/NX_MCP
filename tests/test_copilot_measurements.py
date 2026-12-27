@@ -16,6 +16,28 @@ def test_copilot_measurements(tmp_path):
         pytest.skip("in-box .NET Framework compiler unavailable")
     root = Path(__file__).resolve().parents[1]
     exe = tmp_path / "MeasureTests.exe"
+    workflow = (root / "nx_gui_bridge/PlateWorkflow.cs").read_text(encoding="utf-8")
+    # Exercise the production undo branch without loading NXOpen or WinForms.
+    undo = tmp_path / "Undo.cs"
+    undo.write_text(
+        "using System; using System.Linq; using NXOpen; using System.Collections.Generic; "
+        "using TagSet = System.Collections.Generic.HashSet<NXOpen.Tag>; "
+        "namespace NxMcp.GuiBridge {"
+        "partial class Executor {"
+        + workflow[
+            workflow.index("internal sealed class PlateState") : workflow.index(
+                "private static Face PlateFace"
+            )
+        ]
+        + 'internal string Undo(Part work, PlatePlan plan, bool undo = true) { string id = "part";'
+        + workflow[
+            workflow.index("var bodies = work.Bodies") : workflow.index(
+                "if (plan == null || bodies.Length != 0"
+            )
+        ]
+        + "throw new Exception(); } } }",
+        encoding="utf-8",
+    )
     subprocess.run(
         [
             compiler,
@@ -23,6 +45,7 @@ def test_copilot_measurements(tmp_path):
             "/langversion:5",
             "/codepage:65001",
             f"/out:{exe}",
+            undo,
             root / "nx_gui_bridge/UiText.cs",
             root / "nx_gui_bridge/PanelMeasurement.cs",
             root / "nx_gui_bridge/PlatePlan.cs",

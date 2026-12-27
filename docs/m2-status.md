@@ -1,13 +1,85 @@
 # M2 development status
 
-Updated: 2026-10-02 (Asia/Shanghai).
+Updated: 2026-12-27 (Asia/Shanghai).
 Tracking: [Roadmap #10, M2](https://github.com/DreamEnding/NX_MCP/issues/10).
 
-This increment implements part units and MCP operation annotations. The default
-surface remains 16 tools, protocol v1 and version `0.2.0.dev0`. M1 release
-acceptance still requires NX2206 GUI and matching clean-candidate evidence.
+Both bridges now implement opt-in bounds, volume and distance queries. Set
+`NX_MCP_ENABLE_INSPECTION=1` on the sidecar with an updated bridge to expose
+19 MCP tools. The default remains 16 tools, protocol v1 and version
+`0.2.0.dev0`. M1 still requires matching clean-candidate evidence.
 
-## Implemented
+## 2026-12-27 · Principal planes and combined regression
+
+NX 2506.4021, uncommitted tree based on `618da9b`. The original Python
+bridge failed all four XZ/YZ cases. Their volumes were correct but both
+off-origin profiles landed on XY. The bridges now set and verify the sketch
+frame. [Principal plane checks](real-nx-validation.md#principal-plane-checks)
+define the local axes and tolerances. Repeated manual closes in the separate
+plate journal exposed reused NX tags. The bridges now identify part instances
+independently of their tags. The following results include that change.
+
+| Bridge | Combined real-NX suite | Local evidence directory |
+| --- | --- | --- |
+| Python batch | 25 passed in 49.80 s | `build/parts-suite-20261227-124003/` |
+| C# GUI | 25 passed in 342.53 s | `build/parts-suite-20261227-190549/` |
+
+Both runs used `tests/test_real_nx.py tests/test_mechanical.py -m real_nx`
+with inspection and mechanical tools enabled. Each included 20 iterations
+of the standard block, the wrong-height check, all six plane cases and
+11 mechanical scenarios. See `acceptance.xml` and `acceptance.log`.
+Independent OCP checks on each run's first STEP file returned one solid,
+20 × 10 × 12.5 mm and 2499.9999999999995 mm³ (`step-check/report.json`).
+Local regression passed 584 tests, skipped 27 isolated runtime cases and
+deselected 27 real-NX cases. Coverage with branches was 80.30%. Mypy
+checked 18 files. All 27 skipped tests passed separately in their dedicated
+environments (14 OCP and 13 USD). Both STEP exports also passed two independent
+conversions each with `usd-convert-cad` 0.2.0. Each stage had one mesh, Z up,
+resolved dependencies and 0.020 × 0.010 × 0.0125 m extents. See
+`usd-check-a/report.json` and `usd-check-b/report.json` in both directories.
+The [GUI panel](gui-bridge.md#december-2026-development-checks) and
+[restart](m1-status.md#development-restart-checks) have separate tests.
+
+## 2026-12-26 · Numeric smoke on both bridges
+
+NX 2506.4021 ran the uncommitted tree based on `618da9b`. Both bridges
+verified one matching body, exact absolute bounds of (0, 0, 0) to
+(20, 10, 12.5) mm and 2500 mm³ before export. The negative case sent
+a 13 mm extrusion through MCP, caught the Z mismatch before export and
+confirmed cleanup. Both ran the metric and reverse inch inspection fixtures.
+
+| Bridge | Scope | Local evidence |
+| --- | --- | --- |
+| Python batch | 8 tests passed in 55.19 s including 20 smoke iterations | `build/step-metrology-20261226-150353/acceptance.xml`, adjacent probe and evidence JSON |
+| C# GUI | 4 selected tests passed in 76.56 s including 2 smoke iterations through the startup DLL in a dedicated GUI session | `build/gui-numeric-20261226-150844/gui.xml` |
+
+After batch NX exited, two isolated OCP 7.9.3.1.1 runs on the same
+`acceptance/run-01.stp` measured one millimetre solid with matching bounds
+and 2499.9999999999995 mm³. See `step-check-a/report.json` and
+`step-check-b/report.json` in the batch directory. The
+[inspection contract](inspection-contract.md#run-the-opt-in-checks) has rerun steps.
+
+Local regression passed 553 tests with 27 skips, 10 real-NX tests deselected
+and 84.09% coverage including branches. Ruff and mypy passed.
+The GUI run did not exercise manual edits or Copilot panel undo.
+
+## 2026-12-25 · Inspection validation
+
+These runs used the uncommitted development tree based on `618da9b`. Both
+logs identify NX v2506 without a patch build. See the [inspection contract](inspection-contract.md)
+for inputs, tolerances and rerun commands. The artifact paths below are local.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Python batch through stdio MCP | 2 passed. A 20 × 10 × 12.5 mm solid measured 2500 mm³. The equivalent reverse extrusion measured 0.1525593602 inch³ with a negative Z minimum. Bounds and volume matched after save and reopen. Self and touching distances were zero. The separated pair measured 3 mm or its inch equivalent. | `build/p2-mcp-ad0e773e/test.log` |
+| C# executor loaded by a batch journal | Metric and inch dimensions, volume and gap passed with a rotated and translated WCS. The saved part stayed unmodified. The journal checked WCS origin X, orientation Xy and all undo mark IDs and visibilities. | `build/p2-csharp-94c78678/result.txt` |
+| Local regression and builds | 543 passed, 27 skipped, 9 real-NX tests deselected. Python coverage with branches reached 84.20%. Default and Copilot DLL builds, Ruff, mypy and diff checks passed. | `tests/test_inspection.py`, `tests/test_bridge_parity.py`, full non-real-NX suite |
+
+The C# journal bypasses GUI dispatch and transport. A mass query changed the
+value reported by `NewestVisibleUndoMark` after save, while the complete mark
+list stayed identical. The executor checks absolute face extrema because a
+temporary coordinate system marked saved parts as modified on this build.
+
+## 2026-10-02 · Units and operation annotations
 
 - `nx_status.units` reads native work-part units in both bridges: `mm`, `inch`,
   or `null` without a work part. Old-bridge omission stays compatible as `null`.
@@ -21,7 +93,7 @@ acceptance still requires NX2206 GUI and matching clean-candidate evidence.
 - Real acceptance exercises metric and inch parts through MCP, including save,
   close and reopen. Cleanup closes only the test's confirmed work part.
 
-## Validation
+### Local validation
 
 New local regressions were run failing before implementation and passing after
 the change. They cover units, no work part, a changed work part, unrecognized
@@ -40,9 +112,9 @@ Commands used `.venv/Scripts/python.exe` from the repository root.
 | `python -m pip wheel . --no-deps -w build/m2-wheel`, isolated target install/imports | Built `0.2.0.dev0`; server/bridge imports and units schema passed |
 
 C# compilation is not evidence of interactive GUI runtime behavior. No NX2206
-or C# GUI runtime run occurred on this machine.
+or C# GUI runtime run was part of the October validation.
 
-## Real Python batch evidence
+### Real Python batch evidence
 
 - Date: 2026-10-02 (Asia/Shanghai).
 - NX: `v2506`, installed `ugraf.exe` build `2506.4021`.
@@ -81,10 +153,7 @@ the clean base commit or a release tag. M1's release matrix remains pending.
 
 ## Remaining
 
-The [inspection contract](inspection-contract.md) contains the implemented
-status contract plus a draft covering measurement units, coordinates, exactness,
-tolerances, accepted IDs and errors. Publish/review the inspection design issue
-before implementation. Bounding-box, volume and distance tools, numeric smoke
-assertions, independent STEP metrology, a GUI-session skill and NX2206
-compatibility notes remain pending. No measurement tool is promoted by this
-increment and M2 is not complete.
+- Complete public design review before enabling inspection by default.
+- Collect clean-candidate evidence including NX2206 GUI. See the
+  [modeling skill](../skills/nx-modeling/SKILL.md), [GUI session skill](../skills/nx-gui-session/SKILL.md)
+  and [NX2206 notes](compat/nx2206.md) for current operating guidance.

@@ -25,6 +25,8 @@ namespace NxMcp.GuiBridge
         private readonly Button measure = new Button();
         private readonly Button compare = new Button();
         private readonly Button plate = new Button();
+        private readonly Button drill = new Button();
+        private readonly Button inventory = new Button();
         private readonly PlateForm plateForm = new PlateForm();
         private readonly TargetCheck check = new TargetCheck();
         private readonly Label result = new Label();
@@ -32,8 +34,9 @@ namespace NxMcp.GuiBridge
             "单个实体测尺寸和体积，两个实体测最小距离。",
             "Select one solid for size and volume, or two for minimum distance.");
         private string selectionKey;
-        private Tag countedPart = NXOpen.Tag.Null;
+        private Part countedPart;
         private int countedRevision = -1;
+        private CallHistory displayedHistory;
         private readonly Timer timer = new Timer { Interval = 750 };
         private bool refreshing;
 
@@ -155,6 +158,8 @@ namespace NxMcp.GuiBridge
                 plate.Text = plateForm.Visible ? UiText.Pick("调用记录", "Call history") : UiText.Pick("矩形底板", "Plate");
             };
             plateForm.Execute = ExecutePlate;
+            plateForm.ResizeLinked = (previous, next) => ExecutePlateCommand(dispatcher =>
+                dispatcher.RunPanelCommand(() => dispatcher.PanelExecutor.ResizePlate(countedPart.Tag, previous, next)));
             heading.Controls.AddRange(new Control[] { part, plate, refresh });
             summary.Dock = selection.Dock = DockStyle.Top;
             summary.Height = selection.Height = line + 10;
@@ -183,7 +188,15 @@ namespace NxMcp.GuiBridge
                 check.Visible = !check.Visible;
                 compare.Text = check.Visible ? UiText.Pick("调用记录", "Call history") : UiText.Pick("核对目标", "Check targets");
             };
-            selected.Controls.AddRange(new Control[] { selection, compare });
+            drill.Text = UiText.Pick("顶面通孔", "Drill top");
+            drill.Dock = DockStyle.Right;
+            drill.Width = refresh.Width;
+            drill.Visible = Environment.GetEnvironmentVariable("NX_MCP_ENABLE_MECHANICAL") == "1";
+            drill.Enabled = false;
+            drill.Click += Drill;
+            selection.AutoEllipsis = true;
+            selection.UseMnemonic = false;
+            selected.Controls.AddRange(new Control[] { selection, drill, compare });
             model.Controls.AddRange(new Control[] { inspection, selected, summary, heading });
 
             var tools = new Panel { Dock = DockStyle.Top, Height = line + 24 };
@@ -195,7 +208,12 @@ namespace NxMcp.GuiBridge
             errors.Dock = DockStyle.Right;
             errors.Width = TextRenderer.MeasureText(errors.Text, Font).Width + 36;
             errors.CheckedChanged += delegate { ShowHistory(BridgeHost.Dispatcher); };
-            tools.Controls.AddRange(new Control[] { title, errors });
+            inventory.Text = UiText.Pick("表达式与依赖", "Expressions");
+            inventory.Dock = DockStyle.Right;
+            inventory.Width = TextRenderer.MeasureText(inventory.Text, Font).Width + 24;
+            inventory.Enabled = false;
+            inventory.Click += ShowInventory;
+            tools.Controls.AddRange(new Control[] { title, inventory, errors });
             calls.Dock = DockStyle.Fill;
             calls.View = System.Windows.Forms.View.Details;
             calls.FullRowSelect = true;
@@ -219,7 +237,85 @@ namespace NxMcp.GuiBridge
             timer.Tick += RefreshPanel;
         }
 
+        private void ShowInventory(object sender, EventArgs args)
+        {
+            var dispatcher = BridgeHost.Dispatcher;
+            if (dispatcher == null || refreshing) return;
+            try
+            {
+                var owner = countedPart;
+                string snapshot = dispatcher.RunPanelCommand(delegate {
+                    return dispatcher.PanelExecutor.ModelInventory(owner);
+                });
+                using (var view = new Form { Text = UiText.Pick("只读快照", "Read-only snapshot"),
+                    StartPosition = FormStartPosition.CenterParent, Size = new Size(760, 520) })
+                {
+                    view.Controls.Add(new TextBox { Dock = DockStyle.Fill, ReadOnly = true,
+                        Multiline = true, ScrollBars = ScrollBars.Both, WordWrap = false, Text = snapshot });
+                    var copy = new Button { Dock = DockStyle.Bottom, AutoSize = true,
+                        Text = UiText.Pick("创建已保存版本的检查副本", "Copy saved version for review") };
+                    copy.Click += delegate {
+                        try
+                        {
+                            var request = dispatcher.RunPanelCommand(() => dispatcher.PanelExecutor.PrepareCopy(owner));
+                            string prompt = request.Source + "\n→ " + request.Destination + UiText.Pick(
+                                "\n不会保存或替换源文件。副本保留至手动删除，撤销建模不会删除副本。",
+                                "\nThe original stays unchanged. Keep until manually deleted. NX Undo leaves this file in place.");
+                            if (MessageBox.Show(view, prompt, copy.Text, MessageBoxButtons.OKCancel,
+                                MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
+                            string path = dispatcher.RunPanelCommand(() => dispatcher.PanelExecutor.WriteCopy(request));
+                            MessageBox.Show(view, path, UiText.Pick("已创建副本", "Copy created"));
+                        }
+                        catch (Exception error) { MessageBox.Show(view, error.Message); }
+                    };
+                    view.Controls.Add(copy);
+                    view.ShowDialog(this);
+                }
+            }
+            catch (Exception error) { if (!IsDisposed) MessageBox.Show(this, error.Message); }
+        }
+
+        private void Drill(object sender, EventArgs args)
+        {
+            var dispatcher = BridgeHost.Dispatcher;
+            if (refreshing || dispatcher == null) return;
+            refreshing = true;
+            try
+            {
+                var executor = dispatcher.PanelExecutor;
+                var target = dispatcher.RunPanelCommand(executor.SelectedTop);
+                int revision = dispatcher.History.Revision;
+                using (var dialog = new HoleDialog(target))
+                {
+                    if (dialog.ShowDialog(this) != DialogResult.OK || IsDisposed) return;
+                    if (dispatcher != BridgeHost.Dispatcher || dispatcher.History.Revision != revision)
+                        throw new InvalidOperationException(UiText.Pick("会话已变化，请重新选择。", "Session changed. Select again."));
+                    double[] input = dialog.Values;
+                    string report = dispatcher.RunPanelCommand(delegate {
+                        return executor.DrillSelected(target, input[0], input[1], input[2]);
+                    });
+                    plateForm.ResetPlan();
+                    MessageBox.Show(this, report);
+                }
+            }
+            catch (Exception error)
+            {
+                if (!IsDisposed) MessageBox.Show(this, error.Message);
+            }
+            finally
+            {
+                refreshing = false;
+                countedRevision = -1;
+                if (!IsDisposed) RefreshPanel(null, EventArgs.Empty);
+            }
+        }
+
         private string ExecutePlate(PlatePlan plan, bool undo)
+        {
+            return ExecutePlateCommand(dispatcher => dispatcher.RunPlate(countedPart.Tag, plan, undo));
+        }
+
+        private string ExecutePlateCommand(Func<MainThreadDispatcher, string> command)
         {
             var dispatcher = BridgeHost.Dispatcher;
             if (refreshing || dispatcher == null || !plate.Enabled)
@@ -227,7 +323,7 @@ namespace NxMcp.GuiBridge
             refreshing = true;
             try
             {
-                return dispatcher.RunPlate(countedPart, plan, undo);
+                return command(dispatcher);
             }
             finally
             {
@@ -257,6 +353,16 @@ namespace NxMcp.GuiBridge
 
         private void ShowHistory(MainThreadDispatcher dispatcher)
         {
+            var history = dispatcher == null ? null : dispatcher.History;
+            if (displayedHistory != history)
+            {
+                displayedHistory = history;
+                calls.Items.Clear();
+                countedPart = null;
+                countedRevision = -1;
+                selectionKey = null;
+                plateForm.SetContext(null, -1, "");
+            }
             var rows = dispatcher == null ? new CallHistory.Row[0] : dispatcher.History.Snapshot(errors.Checked);
             empty.Text = errors.Checked ? UiText.Pick(
                 "最近的调用中没有异常",
@@ -280,7 +386,8 @@ namespace NxMcp.GuiBridge
                 if (current.SubItems[1].Text != phase)
                 {
                     current.SubItems[1].Text = phase;
-                    current.ToolTipText = row.Name + "  ·  " + phase;
+                    current.ToolTipText = row.Name + "  ·  " + phase + Environment.NewLine +
+                        UiText.Pick("会话 ", "Session ") + row.SessionId + UiText.Pick("  请求 #", "  Request #") + row.Id;
                     current.ForeColor = row.Attention ? Color.Firebrick : ForeColor;
                 }
                 if (current.SubItems[2].Text != duration) current.SubItems[2].Text = duration;
@@ -307,7 +414,9 @@ namespace NxMcp.GuiBridge
             refresh.Enabled = false;
             plate.Enabled = false;
             plateForm.Enabled = false;
-            countedPart = NXOpen.Tag.Null;
+            drill.Enabled = false;
+            inventory.Enabled = false;
+            countedPart = null;
         }
 
         private void ReadModel(int revision, bool measureNow)
@@ -315,6 +424,7 @@ namespace NxMcp.GuiBridge
             Part work = Session.GetSession().Parts.Work;
             if (work == null)
             {
+                plateForm.SetContext(null, -1, "");
                 Unavailable(UiText.Pick("●  Bridge 已连接    /    NX 就绪", "●  Bridge connected    /    NX ready"));
                 part.Text = UiText.Pick("无工作部件", "No work part");
                 summary.Text = UiText.Pick("在 NX 中打开或新建部件后查看统计。", "Open or create an NX part to see statistics.");
@@ -324,12 +434,13 @@ namespace NxMcp.GuiBridge
             status.ForeColor = Color.Teal;
             refresh.Enabled = true;
             measure.Enabled = true;
+            inventory.Enabled = true;
             string units = work.PartUnits == BasePart.Units.Millimeters ? "mm" :
                 work.PartUnits == BasePart.Units.Inches ? "inch" : UiText.Pick("单位未知", "Unknown units");
             part.Text = work.Leaf + "  ·  " + units;
             plate.Enabled = plateForm.Enabled = units == "mm";
-            plateForm.SetContext(work.Tag, revision, work.Leaf);
-            if (countedPart != work.Tag || countedRevision != revision)
+            plateForm.SetContext(work, revision, work.Leaf, !work.IsModified);
+            if (!object.ReferenceEquals(countedPart, work) || countedRevision != revision)
             {
                 ClearReading();
                 result.Text = MeasureHint;
@@ -339,7 +450,7 @@ namespace NxMcp.GuiBridge
                     "实体 {0}     特征 {1}     草图 {2}      ·     {3:HH:mm:ss}",
                     "Solids {0}     Features {1}     Sketches {2}      ·     {3:HH:mm:ss}"),
                     solids, work.Features.ToArray().Length, work.Sketches.ToArray().Length, DateTime.Now);
-                countedPart = work.Tag;
+                countedPart = work;
                 countedRevision = revision;
             }
             var manager = UI.GetUI().SelectionManager;
@@ -355,6 +466,10 @@ namespace NxMcp.GuiBridge
                 result.Text = MeasureHint;
             }
             string kind = count == 1 && first != null ? "  ·  " + first.GetType().Name : "";
+            var selectedObject = count == 1 ? first as NXObject : null;
+            if (selectedObject != null && selectedObject.OwningPart != null)
+                kind += "  ·  " + selectedObject.OwningPart.Leaf;
+            drill.Enabled = selectedObject is Face && units == "mm" && selectedObject.OwningPart == work;
             selection.Text = count == 0 ? UiText.Pick("当前未选择对象", "Nothing selected") : UiText.Pick("NX 已选择 ", "Selected: ") + count + UiText.Pick(" 个对象", "") + kind;
             if (!measureNow) return;
             var bodies = new Body[Math.Min(count, 3)];

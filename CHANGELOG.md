@@ -19,7 +19,20 @@
   `null` for no part or an older bridge; unit-aware modeling guidance.
 - Explicit `readOnlyHint` and `destructiveHint` on all 16 certified MCP tools.
 - Metric/inch save-and-reopen acceptance and status-output parity checks.
-- Inspection contract draft for the remaining M2 measurement tools.
+- Three [inspection tools](docs/inspection-contract.md) for absolute bounds,
+  solid volume and minimum distance. Enable `NX_MCP_ENABLE_INSPECTION=1`
+  on the sidecar. Numeric smoke checks reject incorrect geometry before export.
+- Eight [mechanical tools](docs/mechanical.md) for arcs, circles, through holes,
+  hole groups, edge finishing, revolution and two-body Booleans. Set
+  `NX_MCP_ENABLE_MECHANICAL=1` on both processes. With inspection enabled,
+  these bring the default 16 tools to 27. Protocol v1 remains unchanged.
+- Copilot support for selected-face drilling, independent corner holes,
+  [linked plate dimensions](docs/gui-bridge.md#linked-plate-dimensions),
+  verified resize history and review copies of saved standalone parts.
+- [Windows setup](docs/windows-setup.md) with preflight and separate client
+  configuration, optional Windows credentials and model request previews.
+- Automated GUI restart and modal queue checks, plus a local summary for
+  the eleven deterministic mechanical scenarios.
 - Official MCP Python SDK v2 stdio sidecar with typed certified tool contracts.
 - Authenticated loopback protocol v1, workspace confinement, session-scoped IDs,
   and explicit mutation rollback/recovery behavior.
@@ -35,6 +48,15 @@
 
 ### Fixed
 
+- Both bridges verify the requested sketch frame before activation. On
+  NX 2506, XZ and YZ profiles could silently land on XY with correct volume.
+  See [axis conventions and regression cases](docs/real-nx-validation.md#principal-plane-checks).
+- A reopened part receives a fresh identity even when NX reuses native tags.
+  Switching work parts expires cached references and tracked undo history.
+- Copilot rejects stale previews and unsafe plate undo after model changes.
+  Read-only inspection calls no longer clear the plate undo action.
+- Unknown native units block dimension-dependent writes before an undo mark
+  is created.
 - Both bridges reject unsaved parts or objects reported by NX's save status,
   preserve the native error code and undo history, and keep the part open
   when save-before-close fails.

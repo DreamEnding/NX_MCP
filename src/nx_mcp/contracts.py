@@ -9,6 +9,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from nx_mcp.runtime import NXToolError, ObjectKind, ObjectRef
 
 __all__ = [
+    "BoundingBoxResult",
+    "DistanceResult",
+    "VolumeResult",
     "ExportResult",
     "ExtrudeResult",
     "NXToolError",
@@ -29,6 +32,38 @@ class Point2D(BaseModel):
 
     x: float = Field(allow_inf_nan=False)
     y: float = Field(allow_inf_nan=False)
+
+
+class Point3D(Point2D):
+    z: float = Field(allow_inf_nan=False)
+
+
+class BoundingBoxResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["success"] = "success"
+    min: Point3D
+    max: Point3D
+    dimensions: Point3D
+    units: Literal["mm", "inch"]
+    coordinate_system: Literal["work_part_absolute"]
+    exact: Literal[True]
+
+
+class VolumeResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["success"] = "success"
+    volume: float = Field(gt=0, allow_inf_nan=False)
+    units: Literal["mm^3", "inch^3"]
+
+
+class DistanceResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["success"] = "success"
+    distance: float = Field(ge=0, allow_inf_nan=False)
+    units: Literal["mm", "inch"]
 
 
 class ToolSuccess(BaseModel):

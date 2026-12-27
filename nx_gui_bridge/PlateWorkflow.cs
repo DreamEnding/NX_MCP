@@ -1,17 +1,49 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using System.Text;
 using NXOpen;
 using NXOpen.UF;
+using TagSet = System.Collections.Generic.HashSet<NXOpen.Tag>;
 
 namespace NxMcp.GuiBridge
 {
     internal sealed partial class MainThreadDispatcher
     {
         internal Executor PanelExecutor;
+        private Executor.PlateState preview;
+        private PlatePlan approved;
+
+        internal void PreviewPlate(Part expectedPart, PlatePlan plan)
+        {
+            preview = RunPanelCommand(delegate {
+                var work = Session.GetSession().Parts.Work;
+                if (work == null || !object.ReferenceEquals(work, expectedPart))
+                    throw new InvalidOperationException(UiText.Pick("工作部件已切换，请刷新。", "Work part changed. Refresh first."));
+                return new Executor.PlateState(work);
+            });
+            approved = plan;
+        }
 
         // Called only by the panel on the NX thread. Keep the entire workflow exclusive,
         // including when NX pumps Windows messages during sketch activation.
         internal string RunPlate(Tag expectedPart, PlatePlan plan, bool undo)
+        {
+            return RunPanelCommand(delegate {
+                if (!undo)
+                {
+                    var work = Session.GetSession().Parts.Work;
+                    bool valid = work != null && preview != null && approved == plan && preview.Matches(work);
+                    preview = null;
+                    approved = null;
+                    if (!valid) throw new InvalidOperationException(UiText.Pick(
+                        "预览后模型已变化，请重新核对。", "Model changed after preview. Review the plan again."));
+                }
+                return PanelExecutor.RunPlate(expectedPart, plan, undo);
+            });
+        }
+
+        internal T RunPanelCommand<T>(Func<T> command)
         {
             if (stopping || executing) throw Unavailable();
             var uf = UFSession.GetUFSession();
@@ -22,7 +54,7 @@ namespace NxMcp.GuiBridge
             executing = true;
             try
             {
-                return PanelExecutor.RunPlate(expectedPart, plan, undo);
+                return command();
             }
             finally
             {
@@ -35,20 +67,131 @@ namespace NxMcp.GuiBridge
 
     internal sealed partial class Executor
     {
-        private Session.UndoMarkId plateMark;
-        private Tag platePart = Tag.Null;
-        private Tag plateBody;
-        private int plateFeatureCount;
-
-        private static void DrawHoles(Part work, Sketch sketch, PlatePlan plan)
+        internal string ModelInventory(Part expectedPart)
         {
+            Part work = WorkPart(true);
+            if (!object.ReferenceEquals(work, expectedPart))
+                throw Invalid(UiText.Pick("工作部件已切换，请刷新。", "Work part changed. Refresh first."));
+            var report = new StringBuilder();
+            report.AppendLine(work.Leaf + "  ·  " + DateTime.Now.ToString("HH:mm:ss"));
+            if (plateTask != null && plateTask.After.Matches(work))
+            {
+                report.AppendLine(UiText.Pick("本次底板 · 已核验的修改", "Current plate · verified changes"));
+                foreach (string entry in plateTask.Changes) report.AppendLine(entry);
+                report.AppendLine(UiText.Pick("新增特征", "Created features") + "  " + plateTask.Created);
+                report.AppendLine(UiText.Pick(
+                    "底板撤销范围为整组操作。保存或手工编辑后请检查 NX 历史。文件副本不随撤销删除。",
+                    "Plate undo covers the entire group. After a save or manual edit, inspect NX history. File copies remain."));
+                report.AppendLine();
+            }
+            report.AppendLine(UiText.Pick("特征  ←  直接父特征", "Feature  ←  direct parents"));
+            foreach (var feature in work.Features.ToArray())
+            {
+                var parents = feature.GetParents().Select(f => f.GetFeatureName());
+                report.AppendLine(feature.FeatureType + "  " + feature.GetFeatureName() +
+                    "  ←  " + string.Join(", ", parents));
+            }
+            report.AppendLine();
+            report.AppendLine(UiText.Pick("表达式 [单位]  →  使用特征", "Expression [unit]  →  using features"));
+            foreach (var expression in work.Expressions.ToArray())
+            {
+                var unit = expression.Type == "Number" ? expression.Units : null;
+                var users = expression.GetUsingFeatures().Select(f => f.GetFeatureName());
+                report.AppendLine(expression.Equation + (unit == null ? "" : " [" + unit.Symbol + "]") +
+                    "  →  " + string.Join(", ", users));
+            }
+            return report.ToString();
+        }
+
+        internal sealed class PlateState
+        {
+            private readonly Part owner;
+            private readonly TagSet features;
+            private readonly TagSet curves;
+            private readonly Dictionary<Tag, string> expressions;
+
+            internal PlateState(Part work)
+            {
+                owner = work;
+                features = new TagSet(work.Features.ToArray().Select(f => f.Tag));
+                curves = new TagSet(work.Curves.ToArray().Select(c => c.Tag));
+                expressions = work.Expressions.ToArray().ToDictionary(e => e.Tag, e => e.Equation);
+            }
+
+            internal bool Matches(Part work)
+            {
+                if (!object.ReferenceEquals(owner, work) || !features.SetEquals(work.Features.ToArray().Select(f => f.Tag)) ||
+                    !curves.SetEquals(work.Curves.ToArray().Select(c => c.Tag))) return false;
+                var current = work.Expressions.ToArray();
+                return expressions.Count == current.Length && current.All(e =>
+                    expressions.ContainsKey(e.Tag) && expressions[e.Tag] == e.Equation);
+            }
+
+            internal bool HadFeature(Tag tag) { return features.Contains(tag); }
+        }
+
+        private sealed class PlateTask
+        {
+            internal PlateState Before, After;
+            internal PlatePlan Plan;
+            internal Tag Body;
+            internal Session.UndoMarkId Mark;
+            internal string Created;
+            internal readonly List<string> Changes = new List<string>();
+        }
+
+        private PlateTask plateTask;
+
+        private static string VerifyPlate(Part work, Body[] bodies, PlatePlan plan)
+        {
+            if (plan == null || bodies.Length != 1 || !DefaultFrame(work))
+                throw Invalid(UiText.Pick("实体数量或坐标系与预期不符。", "Unexpected solid count or coordinate system."));
+            double[] values;
+            var min = new double[3];
+            string report = PanelMeasurement.Read(work, bodies, out values, min);
+            if (!plan.Matches(min, values))
+                throw Invalid(UiText.Pick(
+                    "位置、尺寸或体积核验失败。",
+                    "Position, size or volume check failed. ") + report);
+            if (plan.Diameter > 0)
+                VerifyHoles(bodies[0], plan);
+            return report;
+        }
+
+        private static Face PlateFace(Body body, double z)
+        {
+            Face match = null;
+            foreach (Face face in body.GetFaces())
+            {
+                if (face.SolidFaceType != Face.FaceType.Planar) continue;
+                int type, normal;
+                double radius, extra;
+                var point = new double[3];
+                var axis = new double[3];
+                UFSession.GetUFSession().Modl.AskFaceData(face.Tag, out type, point, axis,
+                    new double[6], out radius, out extra, out normal);
+                if (Math.Abs(Math.Abs(axis[2]) - 1) > 1e-8 || Math.Abs(point[2] - z) > 1e-6)
+                    continue;
+                if (match != null) throw Invalid(UiText.Pick("底板面不唯一。", "Ambiguous plate face."));
+                match = face;
+            }
+            if (match == null) throw Invalid(UiText.Pick("找不到底板面。", "Missing plate face."));
+            return match;
+        }
+
+        private static void DrillHoles(Body body, PlatePlan plan)
+        {
+            var culture = System.Globalization.CultureInfo.InvariantCulture;
             foreach (double x in new[] { -plan.OffsetX, plan.OffsetX })
             foreach (double y in new[] { -plan.OffsetY, plan.OffsetY })
             {
-                var center = ModelPoint(sketch.Origin, sketch.Orientation.Element, x, y);
-                var circle = work.Curves.CreateArc(center, sketch.Orientation,
-                    plan.Diameter / 2, 0, 2 * Math.PI);
-                sketch.AddGeometry(circle, Sketch.InferConstraintsOption.InferNoConstraints);
+                // Each cut can replace the faces used by the next feature.
+                Tag feature;
+                UFSession.GetUFSession().Modl.CreateSimpleHole(
+                    new[] { x, y, plan.Z }, new[] { 0.0, 0.0, -1.0 },
+                    plan.Diameter.ToString("R", culture), plan.Z.ToString("R", culture), "118",
+                    PlateFace(body, plan.Z).Tag, PlateFace(body, 0).Tag, out feature);
+                if (feature == Tag.Null) throw Invalid(UiText.Pick("创建通孔失败。", "Hole creation failed."));
             }
         }
 
@@ -106,17 +249,30 @@ namespace NxMcp.GuiBridge
             var bodies = work.Bodies.ToArray();
             if (undo)
             {
-                if (platePart != work.Tag || !work.IsModified || bodies.Length != 1 ||
-                    bodies[0].Tag != plateBody || work.Features.ToArray().Length != plateFeatureCount ||
-                    !session.DoesUndoMarkExist(plateMark, null) ||
-                    !session.NewestVisibleUndoMark.Equals(plateMark))
+                var task = plateTask;
+                if (task == null || task.Plan != plan || !work.IsModified || bodies.Length != 1 ||
+                    bodies[0].Tag != task.Body || !task.After.Matches(work) ||
+                    !session.DoesUndoMarkExist(task.Mark, null) ||
+                    !session.NewestVisibleUndoMark.Equals(task.Mark))
                     throw Invalid(UiText.Pick(
                         "模型或撤销记录已变化，已取消撤销。请检查 NX 历史。",
                         "Model or undo history changed. Undo canceled. Check NX history."));
-                platePart = Tag.Null;
-                session.UndoToMark(plateMark, null);
-                objects.InvalidatePart(id);
-                session.DeleteUndoMark(plateMark, null);
+                VerifyPlate(work, bodies, plan);
+                plateTask = null;
+                try
+                {
+                    session.UndoToMark(task.Mark, null);
+                    session.DeleteUndoMark(task.Mark, null);
+                    if (work.Bodies.ToArray().Length != 0 || work.Sketches.ToArray().Length != 0 ||
+                        !task.Before.Matches(work)) throw Invalid(UiText.Pick(
+                            "撤销后未恢复初始状态。", "Undo did not restore the initial state."));
+                }
+                catch (Exception error)
+                {
+                    unsafeParts.Add(id);
+                    throw Invalid(UiText.Pick("撤销结果未确认，已暂停写入。", "Undo unverified. Writes blocked. ") + error.Message);
+                }
+                finally { objects.InvalidatePart(id); }
                 return UiText.Pick("已撤销底板，工作部件保持打开。", "Plate undone. The work part remains open.");
             }
 
@@ -129,7 +285,8 @@ namespace NxMcp.GuiBridge
                 "请先让 WCS 与绝对坐标系重合。",
                 "Align the WCS with the absolute coordinate system first."));
 
-            platePart = Tag.Null;
+            plateTask = null;
+            var before = new PlateState(work);
             var mark = session.SetUndoMark(Session.MarkVisibility.Visible, "NX Copilot: Base plate");
             string report;
             try
@@ -139,32 +296,25 @@ namespace NxMcp.GuiBridge
                 SketchRectangle(Result("sketch_id", sketch,
                     "corner1", Result("x", -plan.X / 2, "y", -plan.Y / 2),
                     "corner2", Result("x", plan.X / 2, "y", plan.Y / 2)));
-                if (plan.Diameter > 0)
-                    DrawHoles(work, ResolveSketch(Result("sketch_id", sketch), work), plan);
+                if (plan.Linked) LinkPlate(work, ResolveSketch(Result("sketch_id", sketch), work), plan);
                 FinishSketch(Result("sketch_id", sketch));
-                Extrude(Result("sketch_id", sketch, "distance", plan.Z, "reverse", false));
+                Extrude(Result("sketch_id", sketch, "distance", plan.Z, "reverse", false, "linked_plate", plan.Linked));
+                if (plan.Diameter > 0 && !plan.Linked) DrillHoles(work.Bodies.ToArray().Single(), plan);
                 bodies = work.Bodies.ToArray();
-                if (bodies.Length != 1 || !DefaultFrame(work))
-                    throw Invalid(UiText.Pick("实体数量或坐标系与预期不符。", "Unexpected solid count or coordinate system."));
-                double[] values;
-                var min = new double[3];
-                report = PanelMeasurement.Read(work, bodies, out values, min);
-                if (!plan.Matches(min, values))
-                    throw Invalid(UiText.Pick(
-                        "位置、尺寸或体积核验失败。",
-                        "Position, size or volume check failed. ") + report);
+                report = VerifyPlate(work, bodies, plan);
+                if (plan.Linked) report += UiText.Pick(" · 完全约束，0 自由度", " · Fully constrained, 0 DOF");
                 if (plan.Diameter > 0)
                 {
-                    VerifyHoles(bodies[0], plan);
                     report += string.Format(UiText.Pick(
                         "\n4 × Ø{0} mm 通孔，孔心 (±{1}, ±{2}) mm。",
                         "\n4 × Ø{0} mm through holes at (±{1}, ±{2}) mm."),
                         plan.Diameter, plan.OffsetX, plan.OffsetY);
                 }
-                plateFeatureCount = work.Features.ToArray().Length;
-                plateBody = bodies[0].Tag;
-                plateMark = mark;
-                platePart = work.Tag;
+                var added = work.Features.ToArray().Where(f => !before.HadFeature(f.Tag))
+                    .Select(f => f.FeatureType + " " + f.GetFeatureName());
+                plateTask = new PlateTask { Before = before, After = new PlateState(work),
+                    Plan = plan, Body = bodies[0].Tag, Mark = mark, Created = string.Join(" → ", added),
+                    Changes = { plan.DimensionsText() + Environment.NewLine + report } };
             }
             catch (Exception error)
             {
@@ -186,6 +336,9 @@ namespace NxMcp.GuiBridge
     internal sealed class PlateForm : Panel
     {
         internal Func<PlatePlan, bool, string> Execute;
+        internal Func<PlatePlan, PlatePlan, string> ResizeLinked;
+        private readonly CheckBox linked = new CheckBox { Dock = DockStyle.Top, AutoSize = true,
+            Text = UiText.Pick("关联尺寸（孔用草图圆，可联动改参）", "Link dimensions (holes use sketch circles)") };
         private readonly TextBox length = new TextBox { Text = "100" };
         private readonly TextBox width = new TextBox { Text = "60" };
         private readonly TextBox thickness = new TextBox { Text = "20" };
@@ -198,8 +351,9 @@ namespace NxMcp.GuiBridge
         private readonly PlateAssistant assistant = new PlateAssistant();
         private PlatePlan confirmed;
         private bool applyingDraft;
+        private bool editing;
         private bool undo;
-        private Tag workTag;
+        private Part workPart;
         private int revision;
         private string partName;
 
@@ -238,6 +392,7 @@ namespace NxMcp.GuiBridge
                 boxes[i].AccessibleName = names[i];
                 boxes[i].TextChanged += delegate {
                     if (!applyingDraft) assistant.ClearDraft();
+                    if (editing) return;
                     ResetPlan();
                 };
                 inputs.Controls.Add(boxes[i], col, row + 1);
@@ -248,10 +403,22 @@ namespace NxMcp.GuiBridge
             action.Dock = DockStyle.Top;
             action.Height = Font.Height + 20;
             action.Click += Run;
+            linked.CheckedChanged += delegate { ResetPlan(); };
             suggest.Text = UiText.Pick("底板对话", "Plate chat");
             suggest.Dock = DockStyle.Top;
             suggest.Height = action.Height;
             suggest.Click += delegate {
+                if (undo)
+                {
+                    editing = true;
+                    length.ReadOnly = width.ReadOnly = thickness.ReadOnly = false;
+                    diameter.ReadOnly = margin.ReadOnly = false;
+                    suggest.Enabled = false;
+                    action.Text = UiText.Pick("核对修改", "Review changes");
+                    info.Text = UiText.Pick("修改尺寸后核对差异。撤销会移除整块底板。",
+                        "Edit dimensions, then review. Undo removes the entire plate.");
+                    return;
+                }
                 ResetPlan();
                 assistant.Visible = true;
                 assistant.BringToFront();
@@ -278,7 +445,7 @@ namespace NxMcp.GuiBridge
                 else Preview();
             };
             var manual = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
-            manual.Controls.AddRange(new Control[] { suggest, action, info, inputs });
+            manual.Controls.AddRange(new Control[] { suggest, action, info, linked, inputs });
             assistant.VisibleChanged += delegate { manual.Visible = !assistant.Visible; };
             Controls.AddRange(new Control[] { assistant, manual });
             VisibleChanged += delegate { if (!Visible) assistant.Dismiss(); };
@@ -286,11 +453,12 @@ namespace NxMcp.GuiBridge
             ResetPlan();
         }
 
-        internal void SetContext(Tag tag, int currentRevision, string name)
+        internal void SetContext(Part work, int currentRevision, string name, bool saved = false)
         {
-            if (tag == workTag && currentRevision == revision && name == partName) return;
+            bool samePart = object.ReferenceEquals(workPart, work);
+            if (samePart && currentRevision == revision && name == partName && !(saved && undo)) return;
             assistant.Dismiss(true);
-            if (workTag != NXOpen.Tag.Null && workTag != tag)
+            if (workPart != null && !samePart)
             {
                 length.Clear();
                 width.Clear();
@@ -299,16 +467,19 @@ namespace NxMcp.GuiBridge
                 diameter.Clear();
                 margin.Clear();
             }
-            workTag = tag;
+            workPart = work;
             revision = currentRevision;
             partName = name;
             ResetPlan();
         }
 
-        private void ResetPlan()
+        internal void ResetPlan()
         {
             confirmed = null;
             undo = false;
+            editing = false;
+            linked.Enabled = true;
+            suggest.Text = UiText.Pick("底板对话", "Plate chat");
             suggest.Enabled = true;
             length.ReadOnly = width.ReadOnly = thickness.ReadOnly = false;
             holes.Enabled = true;
@@ -320,11 +491,11 @@ namespace NxMcp.GuiBridge
                 "Use a blank mm part in the workspace and the default WCS.\nThe plate is centered on XY and extruded along +Z.");
         }
 
-        private void Preview()
+        private PlatePlan ReadPlan()
         {
-            confirmed = PlatePlan.Parse(length.Text, width.Text, thickness.Text,
+            var plan = PlatePlan.Parse(length.Text, width.Text, thickness.Text,
                 holes.Checked ? diameter.Text : null, holes.Checked ? margin.Text : null);
-            if (confirmed == null)
+            if (plan == null)
             {
                 info.ForeColor = Color.Firebrick;
                 info.Text = holes.Checked
@@ -332,6 +503,26 @@ namespace NxMcp.GuiBridge
                         "尺寸必须为正数。孔心边距须大于半径，且两倍边距加孔径须小于底板短边。",
                         "Use positive dimensions. Edge distance must exceed the radius. Twice the edge distance plus diameter must be less than the shorter side.")
                     : UiText.Pick("请输入大于零的毫米尺寸，使用小数点。", "Enter positive values in mm. Use a decimal point.");
+                return null;
+            }
+            return linked.Checked ? plan.WithExpressions() : plan;
+        }
+
+        private void Preview()
+        {
+            confirmed = ReadPlan();
+            if (confirmed == null) return;
+            try
+            {
+                var dispatcher = BridgeHost.Dispatcher;
+                if (dispatcher == null) throw new InvalidOperationException(UiText.Pick("桥接已断开。", "Bridge disconnected."));
+                dispatcher.PreviewPlate(workPart, confirmed);
+            }
+            catch (Exception error)
+            {
+                confirmed = null;
+                info.ForeColor = Color.Firebrick;
+                info.Text = error.Message;
                 return;
             }
             info.ForeColor = Color.DarkSlateGray;
@@ -357,12 +548,34 @@ namespace NxMcp.GuiBridge
             suggest.Enabled = false;
             try
             {
-                string report = Execute(confirmed, undo);
+                string report;
+                bool removing = undo && !editing;
+                if (editing)
+                {
+                    var next = ReadPlan();
+                    if (next == null) return;
+                    var previous = confirmed;
+                    var question = partName + "\n" + previous.DimensionsText() + "\n→ " + next.DimensionsText() +
+                        UiText.Pick("\n更新草图和拉伸，不保存。继续？", "\nUpdate the sketch and extrusion without saving?");
+                    if (MessageBox.Show(this, question, UiText.Pick("确认改参", "Review changes"),
+                        MessageBoxButtons.OKCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.OK ||
+                        IsDisposed || !editing || previous != confirmed) return;
+                    report = ResizeLinked(previous, next);
+                    confirmed = next;
+                    editing = false;
+                }
+                else report = Execute(confirmed, undo);
                 if (IsDisposed) return;
-                if (undo) ResetPlan();
+                if (removing) ResetPlan();
                 else
                 {
                     undo = true;
+                    linked.Enabled = false;
+                    if (confirmed.Linked)
+                    {
+                        suggest.Enabled = true;
+                        suggest.Text = UiText.Pick("修改底板尺寸", "Edit plate dimensions");
+                    }
                     length.ReadOnly = width.ReadOnly = thickness.ReadOnly = true;
                     holes.Enabled = false;
                     diameter.ReadOnly = margin.ReadOnly = true;

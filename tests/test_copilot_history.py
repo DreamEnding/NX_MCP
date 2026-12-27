@@ -43,6 +43,11 @@ class HistoryTests
         request.Update("Waiting");
         var outcome = history.Snapshot(true)[0];
         Check(outcome.Phase == "Completed" && outcome.TimedOut, "late result");
+        var restarted = new CallHistory();
+        restarted.Begin("nx_extrude");
+        var fresh = restarted.Snapshot()[0];
+        Check(fresh.Id == outcome.Id && fresh.SessionId != outcome.SessionId, "restart identity");
+        Check(outcome.SessionId.Length == 32, "local session ID");
         Check(history.Revision == 1, "late result invalidates previous counts once");
         var failed = history.Begin("nx_create_part");
         failed.Update("NX_API_ERROR");
@@ -51,7 +56,12 @@ class HistoryTests
         var before = history.Snapshot()[0];
         pending.Update("Completed");
         Check(before.Phase == "Queued", "stable snapshot");
+        Check(before.Id != outcome.Id && before.SessionId == outcome.SessionId, "request identity");
         Check(history.Snapshot(true).Length == 2, "exclude success");
+        int revision = history.Revision;
+        foreach (var read in new[] { "nx_inspect_box", "nx_inspect_volume", "nx_inspect_distance" })
+            history.Begin(read).Update("Completed");
+        Check(history.Revision == revision, "inspection must preserve the plate undo context");
         history.Begin("nx_secret/path.prt");
         Check(!history.Snapshot()[0].Name.Contains("secret"), "invalid method");
         for (int i = 0; i < 31; i++) history.Begin("nx_status").Update("Completed");

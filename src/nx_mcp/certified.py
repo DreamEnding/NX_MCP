@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 from typing import Annotated, Any, Literal, Protocol
 
@@ -13,6 +14,8 @@ from pydantic import Field
 
 from nx_mcp import __version__
 from nx_mcp.contracts import (
+    BoundingBoxResult,
+    DistanceResult,
     ExportResult,
     ExtrudeResult,
     NXToolError,
@@ -22,6 +25,7 @@ from nx_mcp.contracts import (
     PartResult,
     Point2D,
     StatusResult,
+    VolumeResult,
 )
 from nx_mcp.workspace import Workspace, WorkspaceViolation, validate_step_destination
 
@@ -54,6 +58,8 @@ def create_certified_server(
     bridge: BridgeCaller,
     workspace: Workspace | None = None,
     *,
+    enable_inspection: bool = False,
+    enable_mechanical: bool = False,
     enable_experimental: bool = False,
     enable_journal: bool = False,
 ) -> MCPServer:
@@ -200,13 +206,188 @@ def create_certified_server(
         """Fit the active modeling view."""
         return OperationResult(**await call("nx_fit_view", {}))
 
+    names = CERTIFIED_TOOL_NAMES
+    if enable_mechanical:
+        names = names | {"nx_sketch_circle", "nx_sketch_arc", "nx_through_hole", "nx_finish_edge"}
+        names |= {"nx_grid_holes", "nx_ring_holes", "nx_revolve_solid", "nx_combine_solids"}
+        write = ToolAnnotations(read_only_hint=False, destructive_hint=False)
+
+        @mcp.tool(annotations=write)
+        async def nx_sketch_arc(
+            sketch_id: str,
+            center: Point2D,
+            radius: Annotated[float, Field(gt=0, allow_inf_nan=False)],
+            start_deg: Annotated[float, Field(ge=0, lt=360)],
+            end_deg: Annotated[float, Field(gt=0, le=360)],
+        ) -> ObjectResult:
+            """Add a counterclockwise sketch arc from +X, 0 <= start < end <= 360 degrees."""
+            return ObjectResult(
+                **await call(
+                    "nx_add_arc",
+                    {
+                        "sketch_id": sketch_id,
+                        "center": center.model_dump(),
+                        "radius": radius,
+                        "start_deg": start_deg,
+                        "end_deg": end_deg,
+                    },
+                )
+            )
+
+        @mcp.tool(annotations=write)
+        async def nx_sketch_circle(
+            sketch_id: str,
+            center: Point2D,
+            radius: Annotated[float, Field(gt=0, allow_inf_nan=False)],
+        ) -> ObjectResult:
+            """Add a full circle in sketch coordinates using native length units."""
+            return await nx_sketch_arc(sketch_id, center, radius, 0, 360)
+
+        @mcp.tool(annotations=write)
+        async def nx_through_hole(
+            body_id: str,
+            center: Point2D,
+            diameter: Annotated[float, Field(gt=0, allow_inf_nan=False)],
+        ) -> ObjectResult:
+            """Drill a plain through hole from the unique +Z top of a horizontal mm plate. Absolute XY in mm."""
+            return ObjectResult(
+                **await call(
+                    "nx_through_hole",
+                    {
+                        "body_id": body_id,
+                        "center": center.model_dump(),
+                        "diameter": diameter,
+                    },
+                )
+            )
+
+        @mcp.tool(annotations=write)
+        async def nx_finish_edge(
+            body_id: str,
+            corner: Point2D,
+            kind: Literal["fillet", "chamfer"],
+            size: Annotated[float, Field(gt=0, allow_inf_nan=False)],
+        ) -> ObjectResult:
+            """Round or symmetrically chamfer a vertical edge of a plain mm block. Use absolute corner XY and radius or offset in mm."""
+            return ObjectResult(
+                **await call(
+                    "nx_finish_edge",
+                    {
+                        "body_id": body_id,
+                        "corner": corner.model_dump(),
+                        "kind": kind,
+                        "size": size,
+                    },
+                )
+            )
+
+        async def hole_group(
+            body_id: str, centers: list[Point2D], diameter: float
+        ) -> ObjectListResult:
+            return ObjectListResult(
+                **await call(
+                    "nx_hole_group",
+                    {
+                        "body_id": body_id,
+                        "centers": [p.model_dump() for p in centers],
+                        "diameter": diameter,
+                    },
+                )
+            )
+
+        @mcp.tool(annotations=write)
+        async def nx_grid_holes(
+            body_id: str,
+            origin: Point2D,
+            columns: Annotated[int, Field(ge=1, le=16)],
+            rows: Annotated[int, Field(ge=1, le=16)],
+            pitch_x: Annotated[float, Field(ge=0, allow_inf_nan=False)],
+            pitch_y: Annotated[float, Field(ge=0, allow_inf_nan=False)],
+            diameter: Annotated[float, Field(gt=0, allow_inf_nan=False)],
+        ) -> ObjectListResult:
+            """Drill 2–16 independent through holes as one undo step. First center and positive XY pitches in absolute mm."""
+            if (
+                not 2 <= rows * columns <= 16
+                or (columns > 1 and pitch_x <= diameter)
+                or (rows > 1 and pitch_y <= diameter)
+            ):
+                raise MCPToolError("Require 2 to 16 non-touching holes")
+            centers = [
+                Point2D(x=origin.x + i * pitch_x, y=origin.y + j * pitch_y)
+                for j in range(rows)
+                for i in range(columns)
+            ]
+            return await hole_group(body_id, centers, diameter)
+
+        @mcp.tool(annotations=write)
+        async def nx_ring_holes(
+            body_id: str,
+            center: Point2D,
+            pitch_radius: Annotated[float, Field(gt=0, allow_inf_nan=False)],
+            count: Annotated[int, Field(ge=2, le=16)],
+            diameter: Annotated[float, Field(gt=0, allow_inf_nan=False)],
+        ) -> ObjectListResult:
+            """Drill evenly spaced through holes starting at absolute +X in mm. One undo step."""
+            if 2 * pitch_radius * math.sin(math.pi / count) <= diameter:
+                raise MCPToolError("Ring holes must not overlap or touch")
+            centers = [
+                Point2D(
+                    x=center.x + pitch_radius * math.cos(math.tau * i / count),
+                    y=center.y + pitch_radius * math.sin(math.tau * i / count),
+                )
+                for i in range(count)
+            ]
+            return await hole_group(body_id, centers, diameter)
+
+        @mcp.tool(annotations=write)
+        async def nx_revolve_solid(sketch_id: str, axis: Literal["x", "y"]) -> ExtrudeResult:
+            """Revolve a closed sketch 360 degrees around its local X or Y axis to make one new solid."""
+            return ExtrudeResult(
+                **await call("nx_revolve_solid", {"sketch_id": sketch_id, "axis": axis})
+            )
+
+        @mcp.tool(annotations=ToolAnnotations(read_only_hint=False, destructive_hint=True))
+        async def nx_combine_solids(
+            body_id: str, other_body_id: str, operation: Literal["unite", "subtract", "intersect"]
+        ) -> ExtrudeResult:
+            """Combine two explicit mm solids into one. Consumes the tool (other_body_id). Refresh all IDs after use."""
+            return ExtrudeResult(
+                **await call(
+                    "nx_combine_solids",
+                    {"body_id": body_id, "other_body_id": other_body_id, "operation": operation},
+                )
+            )
+
+    if enable_inspection:
+        names = names | {"nx_get_bounding_box", "nx_measure_volume", "nx_measure_distance"}
+        readonly = ToolAnnotations(read_only_hint=True, destructive_hint=False)
+
+        @mcp.tool(annotations=readonly)
+        async def nx_get_bounding_box(body_id: str) -> BoundingBoxResult:
+            """Read exact work-part absolute bounds for a body ID, independent of WCS."""
+            return BoundingBoxResult(**await call("nx_inspect_box", {"body_id": body_id}))
+
+        @mcp.tool(annotations=readonly)
+        async def nx_measure_volume(body_id: str) -> VolumeResult:
+            """Read a solid body's volume in cubic work-part units."""
+            return VolumeResult(**await call("nx_inspect_volume", {"body_id": body_id}))
+
+        @mcp.tool(annotations=readonly)
+        async def nx_measure_distance(body_id: str, other_body_id: str) -> DistanceResult:
+            """Read minimum separation of two work-part bodies in native length units."""
+            return DistanceResult(
+                **await call(
+                    "nx_inspect_distance", {"body_id": body_id, "other_body_id": other_body_id}
+                )
+            )
+
     if enable_experimental:
         from nx_mcp.experimental import add_experimental_tools
 
         add_experimental_tools(
             mcp,
             call,
-            CERTIFIED_TOOL_NAMES,
+            names,
             workspace,
             enable_journal=enable_journal,
         )

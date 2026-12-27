@@ -8,6 +8,7 @@ namespace NxMcp.GuiBridge
     {
         internal struct Row
         {
+            public string SessionId;
             public int Id;
             public string Name;
             public string Phase;
@@ -25,6 +26,7 @@ namespace NxMcp.GuiBridge
             internal Entry(CallHistory history, int id, string method)
             {
                 this.history = history;
+                row.SessionId = history.sessionId;
                 row.Id = id;
                 row.Phase = "Queued";
                 row.Name = method.Length <= 48 && method.StartsWith("nx_", StringComparison.Ordinal)
@@ -42,7 +44,9 @@ namespace NxMcp.GuiBridge
                     if (phase != "Waiting" && phase != "Running" && phase != "Unknown")
                     {
                         elapsed.Stop();
-                        if (row.Name != "nx_status" && !row.Name.StartsWith("nx_list_", StringComparison.Ordinal))
+                        if (row.Name != "nx_status" && !row.Name.StartsWith("nx_list_", StringComparison.Ordinal) &&
+                            row.Name != "nx_inspect_box" && row.Name != "nx_inspect_volume" &&
+                            row.Name != "nx_inspect_distance")
                             history.revision++;
                     }
                     row.Attention = row.TimedOut || (!elapsed.IsRunning && phase != "Completed");
@@ -57,6 +61,7 @@ namespace NxMcp.GuiBridge
         }
 
         private readonly List<Entry> entries = new List<Entry>();
+        private readonly string sessionId = Guid.NewGuid().ToString("N");
         private int sequence;
         private int revision;
 

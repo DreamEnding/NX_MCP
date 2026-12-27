@@ -21,12 +21,15 @@ def create_server(
     bridge: BridgeCaller | None = None,
     workspace: Workspace | None = None,
     *,
+    enable_inspection: bool | None = None,
     enable_experimental: bool | None = None,
     enable_journal: bool | None = None,
 ) -> MCPServer:
     """Create the certified v0.2 MCP server."""
     if workspace is None and (workspace_root := os.environ.get("NX_MCP_WORKSPACE")):
         workspace = Workspace(Path(workspace_root))
+    if enable_inspection is None:
+        enable_inspection = os.environ.get("NX_MCP_ENABLE_INSPECTION") == "1"
     if enable_experimental is None:
         enable_experimental = os.environ.get("NX_MCP_ENABLE_EXPERIMENTAL") == "1"
     if enable_journal is None:
@@ -34,6 +37,8 @@ def create_server(
     return create_certified_server(
         bridge or DescriptorBridgeClient(),
         workspace,
+        enable_inspection=enable_inspection,
+        enable_mechanical=os.environ.get("NX_MCP_ENABLE_MECHANICAL") == "1",
         enable_experimental=enable_experimental,
         enable_journal=enable_experimental and enable_journal,
     )

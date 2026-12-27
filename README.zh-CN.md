@@ -56,6 +56,9 @@ flowchart LR
 
 ## 快速开始
 
+Windows 用户可以使用[安装助手](docs/windows-setup.md)检查 NX 与 Python 运行环境，
+在独立目录生成 GUI 插件和 MCP 客户端配置示例。已有配置不会被覆盖。
+
 ### 1. 安装外部服务
 
 需要 **Windows**、本机原生 **Siemens NX**、**Python 3.10+**、**PowerShell 7**、Git，
@@ -168,7 +171,13 @@ Journal 会自动加载当前仓库的 `src/`；默认 Python 桥无需在 NX �
 
 其余 34 个旧版工具默认隐藏且未经验证，启用条件见[0.1 迁移指南](docs/migration-0.2.md)，
 C# 桥不支持这些工具。STEP 转 USD 是[独立验证示例](docs/usd-validation.md)，不是 MCP 工具。
-MCP 测量 API 仍处于[方案设计阶段](docs/inspection-contract.md)。
+
+使用新版 Bridge，在 MCP 服务端设置 `NX_MCP_ENABLE_INSPECTION=1` 后重启服务，
+可试用 [3 个只读测量工具](docs/inspection-contract.md)。用 `nx_list_bodies` 返回的实体 ID
+查询绝对坐标包围盒、体积和最小间距。默认工具列表保持不变。
+
+启动 NX 和 Sidecar 前，在两端设置 `NX_MCP_ENABLE_MECHANICAL=1` 可启用
+[8 个机械特征工具](docs/mechanical.md)。同时启用测量、关闭旧版工具时，共可发现 27 个工具。
 
 ## NX MCP Copilot
 
@@ -190,7 +199,13 @@ MCP 测量 API 仍处于[方案设计阶段](docs/inspection-contract.md)。
    **Ctrl+U** 加载这个 DLL。使用底板对话时，保留同目录下生成的 `assistant/` 文件夹。
 3. 在工作区中打开使用默认 WCS 的空白毫米制独立零件。进入 **矩形底板**，输入
    120 × 80 × 10 mm，勾选 **四角通孔**，孔径填 9 mm，孔心边距填 12 mm。
-   预览并确认后，面板会创建底板并核验几何。零件不会自动保存。
+   预览并确认后，面板会拉伸底板、创建四个独立 NX 通孔特征并核验几何。零件不会自动保存。
+
+要在已选顶面单独钻孔，或通过 MCP 创建圆、圆弧和普通通孔，见[可选机械特征](docs/mechanical.md)。
+
+需要后续改参时，在预览前勾选 **关联尺寸**。该模式用草图圆定义孔，支持在保存前修改
+长、宽、厚、孔径和孔心边距。**表达式与依赖** 可查看当前模型快照，并为已保存的独立
+部件创建检查副本。详见[关联底板](docs/gui-bridge.md#linked-plate-dimensions)。
 
 使用 **底板对话** 时，面板会将当前消息和草案尺寸发送给你配置的模型服务。
 确认创建前请核对全部参数。模型配置、隐私、撤销限制和测量示例见
@@ -214,8 +229,9 @@ MCP 测量 API 仍处于[方案设计阶段](docs/inspection-contract.md)。
 | 8 | `nx_save_part` | `{}` |
 | 9 | `nx_export_step` | `{"path":"demo/block.stp"}` |
 
-将 `<id>` 替换为第 3 步实际返回的草图 ID。示例使用 XY 平面；
-XZ/YZ 平面的直线和矩形坐标处理目前仍需修正。
+将 `<id>` 替换为第 3 步实际返回的草图 ID。示例使用 XY 平面。新建 XY、XZ、YZ
+草图时，局部点 `(u, v)` 依次对应绝对坐标 `(u, v, 0)`、`(u, 0, −v)`、`(0, u, v)`。
+三个平面的正向拉伸分别沿 +Z、+Y、+X。详见[平面验收](docs/real-nx-validation.md#principal-plane-checks)。
 对象列表只能验证模型结构，不能代替精确尺寸测量。
 [NX 建模技能](skills/nx-modeling/SKILL.md)说明了智能体应如何处理单位、零件归属、结果验证和错误恢复。
 
@@ -225,7 +241,7 @@ XZ/YZ 平面的直线和矩形坐标处理目前仍需修正。
   几何命令操作当前工作零件，因此修改前需先确定目标零件。
 - **保存与关闭：**仅作用于工作零件，不遍历整个装配树。
   保存不完整时返回错误并保留撤销历史；“保存后关闭”不会继续丢弃该零件。
-- **对象 ID：**是会话引用，不是永久资产标识。撤销、失败操作回滚或关闭并重新打开零件后，需查询新的 ID。
+- **对象 ID** 仅在当前会话中使用。切换工作部件、撤销、失败回滚或关闭再打开零件后，请重新查询 ID。即使文件路径和原生 Tag 相同，重新打开的零件也有新的 `part_id`。
 - **错误恢复：**当 `details.execution_state` 为 `unknown` 时，不要自动重放修改命令，应先检查模型。
   回滚失败会阻止后续写入，直到完成显式恢复；详见[恢复约定](docs/architecture.md#object-and-operation-lifecycle)。
 - **本机访问：**桥接仅监听 `127.0.0.1`，并对请求进行认证。
@@ -241,7 +257,8 @@ XZ/YZ 平面的直线和矩形坐标处理目前仍需修正。
 | 默认建模流程 | 开发工作区已通过 NX2506 批处理验收；干净发布候选的完整矩阵仍待验证 |
 | 交互式 GUI 桥 | 有 NX2206 历史验收记录；当前对应候选版本仍待验收 |
 | 可选 Copilot 面板 | 已在 NX 2506.4021 开发环境配合模拟模型服务验证，真实模型理解质量和发布验收仍待确认 |
-| 原生单位 | 开发工作区的 Python/NX2506 已验证毫米及英寸零件保存后重开；GUI 运行验证待完成 |
+| 原生单位 | NX 2506.4021 的 Python 和 C# GUI 两端均已验证毫米及英寸零件保存、重开后的测量 |
+| 机械特征预览 | NX 2506.4021 两端各通过 11 个场景，详见[适用范围和验收记录](docs/mechanical.md) |
 | 失败与恢复分支 | 有本地故障注入测试；并非所有错误分支都完成了真实 NX 验收 |
 | 旧版工具与 USD 转换 | 不属于默认工具接口，分别有独立验证要求 |
 
@@ -278,7 +295,9 @@ python -m pytest -q -p no:cacheprovider -m "not real_nx" --cov=nx_mcp --cov-bran
 | [0.1 → 0.2 迁移](docs/migration-0.2.md) | 工具与参数变化 |
 | [MCP SDK v2 迁移](docs/migration-mcp-sdk-2.md) | 官方 Python SDK 依赖与客户端兼容性 |
 | [STEP → USD 验证](docs/usd-validation.md) | 独立转换与几何检查 |
-| [查询与测量约定](docs/inspection-contract.md) | 已实现的单位约定和测量 API 提案 |
+| [查询与测量约定](docs/inspection-contract.md) | 原生单位、绝对坐标包围盒、体积、距离与容差 |
+| [机械特征工具](docs/mechanical.md) | 可选工具、几何适用范围和真实 NX 场景 |
+| [开发路线图](Roadmap.md) | 里程碑、验收证据和发布条件 |
 
 [变更记录](CHANGELOG.md) · [发布检查清单](RELEASE.md) · [安全策略](SECURITY.md) · [MIT 许可证](LICENSE)
 

@@ -33,6 +33,12 @@ class NXOpenExecutor:
     _MODEL_MUTATIONS = {
         "nx_create_sketch",
         "nx_sketch_line",
+        "nx_add_arc",
+        "nx_through_hole",
+        "nx_finish_edge",
+        "nx_hole_group",
+        "nx_revolve_solid",
+        "nx_combine_solids",
         "nx_sketch_rectangle",
         "nx_finish_sketch",
         "nx_extrude",
@@ -57,6 +63,7 @@ class NXOpenExecutor:
         self.objects = ObjectRegistry()
         self._undo_marks: list[Any] = []
         self._undo_part_id: str | None = None
+        self._part_instances: dict[int, tuple[Any, str]] = {}
         self._unsafe_parts: set[str] = set()
         self._handlers: dict[str, Callable[..., dict[str, Any]]] = {
             "nx_status": self._status,
@@ -68,8 +75,17 @@ class NXOpenExecutor:
             "nx_list_sketches": lambda: self._list_objects("Sketches", "sketch"),
             "nx_list_bodies": lambda: self._list_objects("Bodies", "body"),
             "nx_list_features": lambda: self._list_objects("Features", "feature"),
+            "nx_inspect_box": self._inspect_box,
+            "nx_inspect_volume": self._inspect_volume,
+            "nx_inspect_distance": self._inspect_distance,
             "nx_create_sketch": self._create_sketch,
             "nx_sketch_line": self._sketch_line,
+            "nx_add_arc": self._add_arc,
+            "nx_through_hole": self._through_hole,
+            "nx_finish_edge": self._finish_edge,
+            "nx_hole_group": self._hole_group,
+            "nx_revolve_solid": self._revolve_solid,
+            "nx_combine_solids": self._combine_solids,
             "nx_sketch_rectangle": self._sketch_rectangle,
             "nx_finish_sketch": self._finish_sketch,
             "nx_extrude": self._extrude,
@@ -78,11 +94,33 @@ class NXOpenExecutor:
         }
 
     def execute(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        if (
+            method
+            in {
+                "nx_add_arc",
+                "nx_through_hole",
+                "nx_finish_edge",
+                "nx_hole_group",
+                "nx_revolve_solid",
+                "nx_combine_solids",
+            }
+            and os.getenv("NX_MCP_ENABLE_MECHANICAL") != "1"
+        ):
+            raise NXToolError("NX_TOOL_NOT_FOUND", "Mechanical tools are disabled on this bridge")
         part = self._work_part(required=False)
         part_id = self._part_id(part) if part is not None else None
         self._sync_undo_part(part_id)
         if part_id in self._unsafe_parts and not (
-            method in {"nx_status", "nx_list_sketches", "nx_list_bodies", "nx_list_features"}
+            method
+            in {
+                "nx_inspect_box",
+                "nx_inspect_volume",
+                "nx_inspect_distance",
+                "nx_status",
+                "nx_list_sketches",
+                "nx_list_bodies",
+                "nx_list_features",
+            }
             or (method == "nx_close_part" and params.get("save") is False)
         ):
             raise NXToolError(
@@ -105,7 +143,15 @@ class NXOpenExecutor:
         undo_mark = None
         try:
             if method in self._MODEL_MUTATIONS:
-                self._work_part()
+                work = self._work_part()
+                if method != "nx_finish_sketch":
+                    self._units(work)
+                if "body_id" in params or method == "nx_revolve_solid":
+                    self.workspace.ensure_inside(work.FullPath)
+                if "body_id" in params:
+                    self._body(work, params["body_id"])
+                if "other_body_id" in params:
+                    self._body(work, params["other_body_id"])
                 undo_mark = self.session.SetUndoMark(
                     self.nxopen.Session.MarkVisibility.Visible,
                     f"NX MCP: {method}",
@@ -133,6 +179,8 @@ class NXOpenExecutor:
 
     def _sync_undo_part(self, part_id: str | None) -> None:
         if self._undo_part_id != part_id:
+            if self._undo_part_id is not None:
+                self.objects.invalidate_part(self._undo_part_id)
             self._undo_marks.clear()
             self._undo_part_id = part_id
 
@@ -156,10 +204,19 @@ class NXOpenExecutor:
             ) from error
         bound.apply_defaults()
         values = bound.arguments
+        if "axis" in values and values["axis"] not in ("x", "y"):
+            raise NXToolError("NX_INVALID_ARGUMENT", "Axis must be sketch x or y")
+        if "operation" in values and (
+            values["operation"] not in ("unite", "subtract", "intersect")
+            or values["body_id"] == values["other_body_id"]
+        ):
+            raise NXToolError(
+                "NX_INVALID_ARGUMENT", "Choose a Boolean operation and two distinct bodies"
+            )
         for field, choices in (("units", ("mm", "inch")), ("plane", ("XY", "XZ", "YZ"))):
             if field in values and values[field] not in choices:
                 raise NXToolError("NX_INVALID_ARGUMENT", f"Invalid {field}")
-        for field in ("path", "sketch_id"):
+        for field in ("path", "sketch_id", "body_id", "other_body_id"):
             if field in values and (
                 not isinstance(values[field], str)
                 or not values[field].strip()
@@ -173,8 +230,32 @@ class NXOpenExecutor:
                 raise NXToolError("NX_INVALID_ARGUMENT", f"{field} must be a boolean")
         if "distance" in values and self._number(values["distance"]) <= 0:
             raise NXToolError("NX_INVALID_ARGUMENT", "distance must be greater than zero")
+        if "size" in values and (
+            values["kind"] not in ("fillet", "chamfer") or self._number(values["size"]) <= 0
+        ):
+            raise NXToolError(
+                "NX_INVALID_ARGUMENT", "Require fillet or chamfer and a positive size"
+            )
+        if "diameter" in values and self._number(values["diameter"]) <= 0:
+            raise NXToolError("NX_INVALID_ARGUMENT", "Diameter must be positive")
+        if "radius" in values and (
+            self._number(values["radius"]) <= 0
+            or not 0 <= self._number(values["start_deg"]) < self._number(values["end_deg"]) <= 360
+        ):
+            raise NXToolError(
+                "NX_INVALID_ARGUMENT", "Require radius > 0 and 0 <= start < end <= 360"
+            )
+        if "centers" in values:
+            centers = values["centers"]
+            if not isinstance(centers, list) or not 2 <= len(centers) <= 16:
+                raise NXToolError("NX_INVALID_ARGUMENT", "Expected 2 to 16 hole centers")
+            for center in centers:
+                if not isinstance(center, dict) or set(center) != {"x", "y"}:
+                    raise NXToolError("NX_INVALID_ARGUMENT", "Each center must contain x and y")
+                self._number(center["x"])
+                self._number(center["y"])
         points = {}
-        for field in ("start", "end", "corner1", "corner2"):
+        for field in ("start", "end", "corner1", "corner2", "center", "corner"):
             if field in values:
                 point = values[field]
                 if not isinstance(point, dict) or set(point) != {"x", "y"}:
@@ -228,10 +309,14 @@ class NXOpenExecutor:
         name = getattr(value, "Name", fallback)
         return str(name() if callable(name) else name)
 
-    @staticmethod
-    def _part_id(part: Any) -> str:
-        native_id = getattr(part, "Tag", None)
-        return f"part_{native_id if native_id is not None else id(part)}"
+    def _part_id(self, part: Any) -> str:
+        # A newly opened part can reuse both the previous part's tag and its object tags.
+        tag = getattr(part, "Tag", id(part))
+        known = self._part_instances.get(tag)
+        if known is None or known[0] is not part:
+            known = (part, "part_" + secrets.token_hex(16))
+            self._part_instances[tag] = known
+        return known[1]
 
     def _reference(self, value: Any, kind: ObjectKind, part: Any, fallback: str) -> dict[str, Any]:
         return self.objects.register(
@@ -241,17 +326,17 @@ class NXOpenExecutor:
             part_id=self._part_id(part),
         ).model_dump()
 
+    def _units(self, part: Any) -> str:
+        native = part.PartUnits
+        if native == self.nxopen.BasePart.Units.Millimeters:
+            return "mm"
+        if native == self.nxopen.BasePart.Units.Inches:
+            return "inch"
+        raise NXToolError("NX_UNSUPPORTED_UNITS", "Unrecognized work part units")
+
     def _status(self) -> dict[str, Any]:
         part = self._work_part(required=False)
-        units = None
-        if part is not None:
-            native_units = part.PartUnits
-            if native_units == self.nxopen.BasePart.Units.Millimeters:
-                units = "mm"
-            elif native_units == self.nxopen.BasePart.Units.Inches:
-                units = "inch"
-            else:
-                raise NXToolError("NX_UNSUPPORTED_UNITS", "Unrecognized work part units")
+        units = self._units(part) if part is not None else None
         return {
             "connected": True,
             "nx_version": self.nx_version,
@@ -260,6 +345,260 @@ class NXOpenExecutor:
             "active_part": self._reference(part, "part", part, "Part") if part else None,
             "units": units,
         }
+
+    def _body(self, part: Any, body_id: str) -> Any:
+        return self.objects.resolve(body_id, expected_kind="body", part_id=self._part_id(part))
+
+    def _inspect_box(self, body_id: str) -> dict[str, Any]:
+        part = self._work_part()
+        body = self._body(part, body_id)
+        units = self._units(part)
+        from NXOpen.UF import UFSession
+
+        # A temporary CSYS dirties saved parts. Query exact face extrema in absolute axes.
+        modeling = UFSession.GetUFSession().Modeling
+        faces = body.GetFaces()
+        axes = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+        low, high, size = [], [], []
+        for i, axis in enumerate(axes):
+            second, third = axes[(i + 1) % 3], axes[(i + 2) % 3]
+            for sign, bounds in ((1, high), (-1, low)):
+                direction = [sign * x for x in axis]
+                extreme = -math.inf
+                for face in faces:
+                    _, point = modeling.AskExtreme(face.Tag, direction, second, third)
+                    if not math.isfinite(point[i]):
+                        raise NXToolError("NX_API_ERROR", "Invalid bounding box")
+                    extreme = max(extreme, sign * point[i])
+                bounds.append(sign * extreme)
+            extent = high[i] - low[i]
+            if not math.isfinite(extent) or extent < 0:
+                raise NXToolError("NX_API_ERROR", "Invalid bounding box")
+            size.append(extent)
+        return {
+            "min": dict(zip("xyz", low, strict=True)),
+            "max": dict(zip("xyz", high, strict=True)),
+            "dimensions": dict(zip("xyz", size, strict=True)),
+            "units": units,
+            "coordinate_system": "work_part_absolute",
+            "exact": True,
+        }
+
+    def _inspect_volume(self, body_id: str) -> dict[str, Any]:
+        part = self._work_part()
+        body = self._body(part, body_id)
+        units = self._units(part)
+        if not body.IsSolidBody:
+            raise NXToolError("NX_NOT_SOLID", "Volume requires a solid body")
+        from NXOpen.UF import UFSession
+
+        # UF mass units 4 and 1 report cubic metres and cubic inches respectively.
+        props, _ = UFSession.GetUFSession().Modeling.AskMassProps3d(
+            [body.Tag], 1, 1, 4 if units == "mm" else 1, 1.0, 1, [0.999] + [0.0] * 10
+        )
+        volume = props[1] * (1e9 if units == "mm" else 1)
+        if not math.isfinite(volume) or volume <= 0:
+            raise NXToolError("NX_API_ERROR", "Invalid body volume")
+        return {"volume": volume, "units": units + "^3"}
+
+    def _mechanical_body(self, body_id: str) -> tuple[Any, Any]:
+        part = self._work_part()
+        body = self._body(part, body_id)
+        if (
+            self._units(part) != "mm"
+            or not body.IsSolidBody
+            or body.IsOccurrence
+            or self.session.Parts.Display.Tag != part.Tag
+            or part.ComponentAssembly.RootComponent
+        ):
+            raise NXToolError(
+                "NX_INVALID_ARGUMENT", "Select a native solid in a standalone mm work part"
+            )
+        return part, body
+
+    def _finish_edge(
+        self, body_id: str, corner: dict[str, Any], kind: str, size: float
+    ) -> dict[str, Any]:
+        part, body = self._mechanical_body(body_id)
+        box = self._inspect_box(body_id)
+        dims = box["dimensions"]
+        before = self._inspect_volume(body_id)["volume"]
+        if (
+            len(body.GetFaces()) != 6
+            or size >= min(dims["x"], dims["y"])
+            or not math.isclose(before, math.prod(dims.values()), rel_tol=0, abs_tol=1e-3)
+        ):
+            raise NXToolError(
+                "NX_INVALID_ARGUMENT", "Expected a plain mm block and size below both XY spans"
+            )
+        edges = []
+        for edge in body.GetEdges():
+            a, b = edge.GetVertices()
+            if abs(abs(a.Z - b.Z) - dims["z"]) <= 1e-6 and all(
+                abs(p.X - corner["x"]) <= 1e-6 and abs(p.Y - corner["y"]) <= 1e-6 for p in (a, b)
+            ):
+                edges.append(edge)
+        if len(edges) != 1:
+            raise NXToolError("NX_INVALID_ARGUMENT", "Select a unique vertical corner edge")
+        fillet = kind == "fillet"
+        builder = (
+            part.Features.CreateEdgeBlendBuilder(None)
+            if fillet
+            else part.Features.CreateChamferBuilder(None)
+        )
+        try:
+            collector = part.ScCollectors.CreateCollector()
+            collector.ReplaceRules([part.ScRuleFactory.CreateRuleEdgeDumb(edges)], False)
+            if fillet:
+                builder.AddChainset(collector, str(float(size)))
+            else:
+                builder.SmartCollector = collector
+                builder.Option = self.nxopen.Features.ChamferBuilder.ChamferOption.SymmetricOffsets
+                builder.FirstOffsetExp.RightHandSide = str(float(size))
+            feature = builder.CommitFeature()
+        finally:
+            builder.Destroy()
+        removed = before - self._inspect_volume(body_id)["volume"]
+        target = size**2 * dims["z"] * (1 - math.pi / 4 if fillet else 0.5)
+        if removed <= 0 or not math.isclose(removed, target, rel_tol=0, abs_tol=1e-3):
+            raise NXToolError("NX_INVALID_ARGUMENT", "Edge volume check failed")
+        return {"object": self._reference(feature, "feature", part, kind)}
+
+    def _hole_group(
+        self, body_id: str, centers: list[dict[str, Any]], diameter: float
+    ) -> dict[str, Any]:
+        return {
+            "objects": [
+                self._through_hole(body_id, center, diameter)["object"] for center in centers
+            ]
+        }
+
+    def _through_hole(
+        self, body_id: str, center: dict[str, Any], diameter: float
+    ) -> dict[str, Any]:
+        part, body = self._mechanical_body(body_id)
+        x, y = float(center["x"]), float(center["y"])
+        radius = diameter / 2
+        box = self._inspect_box(body_id)
+        low, high = box["min"], box["max"]
+        if not (
+            low["x"] + radius < x < high["x"] - radius
+            and low["y"] + radius < y < high["y"] - radius
+        ):
+            raise NXToolError("NX_INVALID_ARGUMENT", "Hole must lie strictly inside the plate")
+
+        from NXOpen.UF import UFSession
+
+        modeling = UFSession.GetUFSession().Modeling
+        z0, z1 = low["z"], high["z"]
+        top = bottom = None
+        sides = 0
+        for face in body.GetFaces():
+            kind, point, axis, bounds, r, _, _ = modeling.AskFaceData(face.Tag)
+            vertical = abs(axis[2]) > 1 - 1e-8
+            if (
+                kind == 16
+                and vertical
+                and abs(bounds[2] - z0) <= 1e-6
+                and abs(bounds[5] - z1) <= 1e-6
+            ):
+                if math.hypot(point[0] - x, point[1] - y) <= r + radius:
+                    raise NXToolError("NX_INVALID_ARGUMENT", "Hole intersects an existing cylinder")
+            elif kind == 22 and vertical:
+                if abs(point[2] - z1) <= 1e-6 and top is None:
+                    top = face.Tag
+                elif abs(point[2] - z0) <= 1e-6 and bottom is None:
+                    bottom = face.Tag
+                else:
+                    raise NXToolError("NX_INVALID_ARGUMENT", "Ambiguous plate faces")
+            elif kind == 22 and max(abs(axis[0]), abs(axis[1])) > 1 - 1e-8:
+                sides += 1
+            else:
+                raise NXToolError("NX_INVALID_ARGUMENT", "Expected a horizontal rectangular plate")
+        if sides != 4 or top is None or bottom is None:
+            raise NXToolError(
+                "NX_INVALID_ARGUMENT", "Expected four sides and unique top and bottom faces"
+            )
+
+        before = self._inspect_volume(body_id)["volume"]
+        tag = self._simple_hole((x, y, z1), diameter, z1 - z0, top, bottom)
+        removed = before - self._inspect_volume(body_id)["volume"]
+        if removed <= 0 or not math.isclose(
+            removed, math.pi * radius**2 * (z1 - z0), rel_tol=0, abs_tol=1e-3
+        ):
+            raise NXToolError("NX_INVALID_ARGUMENT", "Hole volume check failed")
+        for feature in part.Features:
+            if feature.Tag != tag or feature.FeatureType != "SIMPLE HOLE":
+                continue
+            for face in feature.GetFaces():
+                kind, point, axis, bounds, r, _, _ = modeling.AskFaceData(face.Tag)
+                if (
+                    kind == 16
+                    and abs(axis[2]) > 1 - 1e-8
+                    and abs(2 * r - diameter) <= 1e-6
+                    and abs(point[0] - x) <= 1e-6
+                    and abs(point[1] - y) <= 1e-6
+                    and abs(bounds[2] - z0) <= 1e-6
+                    and abs(bounds[5] - z1) <= 1e-6
+                ):
+                    return {"object": self._reference(feature, "feature", part, "Through hole")}
+        raise NXToolError(
+            "NX_INVALID_ARGUMENT", "Hole axis, position, diameter or depth check failed"
+        )
+
+    def _simple_hole(
+        self,
+        center: tuple[float, float, float],
+        diameter: float,
+        depth: float,
+        top: int,
+        bottom: int,
+    ) -> int:
+        # NX 2506 exposes UF_MODL_create_simple_hole in .NET but omits the Python wrapper.
+        import ctypes as c
+
+        root = Path(self.session.GetEnvironmentVariableValue("UGII_BASE_DIR"))
+        if os.name != "nt" or not root.is_absolute():
+            raise NXToolError("NX_API_ERROR", "Windows NX installation required for simple holes")
+        create = c.CDLL(str(root / "NXBIN" / "libufun.dll")).UF_MODL_create_simple_hole
+        xyz = c.c_double * 3
+        create.argtypes = [
+            xyz,
+            xyz,
+            c.c_char_p,
+            c.c_char_p,
+            c.c_char_p,
+            c.c_uint,
+            c.c_uint,
+            c.POINTER(c.c_uint),
+        ]
+        create.restype = c.c_int
+        result = c.c_uint()
+        code = create(
+            xyz(*center),
+            xyz(0, 0, -1),
+            str(float(diameter)).encode("ascii"),
+            str(depth).encode("ascii"),
+            b"118",
+            top,
+            bottom,
+            c.byref(result),
+        )
+        if code:
+            raise NXToolError("NX_API_ERROR", "Simple hole creation failed", nx_code=code)
+        return result.value
+
+    def _inspect_distance(self, body_id: str, other_body_id: str) -> dict[str, Any]:
+        part = self._work_part()
+        first = self._body(part, body_id)
+        second = self._body(part, other_body_id)
+        units = self._units(part)
+        distance = 0.0
+        if first.Tag != second.Tag:
+            distance = self.session.Measurement.GetMinimumDistance(first, second)[0]
+        if not math.isfinite(distance) or distance < 0:
+            raise NXToolError("NX_API_ERROR", "Invalid body distance")
+        return {"distance": distance, "units": units}
 
     def _list_objects(self, collection_name: str, kind: ObjectKind) -> dict[str, Any]:
         part = self._work_part()
@@ -349,6 +688,7 @@ class NXOpenExecutor:
         part = self._work_part()
         part_name = self._name(part, "Part")
         part_id = self._part_id(part)
+        tag = getattr(part, "Tag", id(part))
         if save:
             self._save_part()
         part.Close(
@@ -357,6 +697,7 @@ class NXOpenExecutor:
             None,
         )
         self.objects.invalidate_part(part_id)
+        self._part_instances.pop(tag, None)
         self._unsafe_parts.discard(part_id)
         self._undo_marks.clear()
         return {"message": f"Closed part: {part_name}"}
@@ -415,22 +756,38 @@ class NXOpenExecutor:
             builder.Destroy()
 
     def _create_sketch(self, plane: str = "XY", name: str | None = None) -> dict[str, Any]:
-        normals = {"XY": (0.0, 0.0, 1.0), "XZ": (0.0, 1.0, 0.0), "YZ": (1.0, 0.0, 0.0)}
-        if plane not in normals:
+        frames = {
+            "XY": ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0)),
+            "XZ": ((1.0, 0.0, 0.0), (0.0, 0.0, -1.0)),
+            "YZ": ((0.0, 1.0, 0.0), (0.0, 0.0, 1.0)),
+        }
+        if plane not in frames:
             raise NXToolError("NX_INVALID_ARGUMENT", "plane must be XY, XZ, or YZ")
         part = self._work_part()
-        normal = self.nxopen.Vector3d(*normals[plane])
-        placement_plane = part.Planes.CreatePlane(
+        x_axis, y_axis = frames[plane]
+        update = self.nxopen.SmartObject.UpdateOption.WithinModeling
+        transform = part.Xforms.CreateXform(
             self.nxopen.Point3d(0.0, 0.0, 0.0),
-            normal,
-            self.nxopen.SmartObject.UpdateOption.WithinModeling,
+            self.nxopen.Vector3d(*x_axis),
+            self.nxopen.Vector3d(*y_axis),
+            update,
+            1.0,
         )
         builder = part.Sketches.CreateSketchInPlaceBuilder2(self.nxopen.Sketch.Null)
         try:
-            builder.PlaneReference = placement_plane
+            # NX 2506 infers the attachment from Csystem. Forcing NewCsys fails at commit.
+            builder.Csystem = part.CoordinateSystems.CreateCoordinateSystem(transform, update)
             sketch = builder.Commit()
         finally:
             builder.Destroy()
+        o, m = sketch.Origin, sketch.Orientation.Element
+        actual = (o.X, o.Y, o.Z, m.Xx, m.Xy, m.Xz, m.Yx, m.Yy, m.Yz)
+        expected = (0, 0, 0, *x_axis, *y_axis)
+        if not all(
+            math.isclose(a, b, abs_tol=1e-8, rel_tol=0)
+            for a, b in zip(actual, expected, strict=True)
+        ):
+            raise NXToolError("NX_OPERATION_FAILED", f"Unexpected {plane} sketch frame: {actual}")
         if name:
             sketch.SetName(name)
         sketch.Activate(self.nxopen.Sketch.ViewReorient.TrueValue)
@@ -452,19 +809,42 @@ class NXOpenExecutor:
         start: dict[str, Any],
         end: dict[str, Any],
     ) -> dict[str, Any]:
-        origin, axes = sketch.Origin, sketch.Orientation.Element
-
-        def model_point(point: dict[str, Any]) -> Any:
-            x, y = float(point["x"]), float(point["y"])
-            return self.nxopen.Point3d(
-                origin.X + x * axes.Xx + y * axes.Yx,
-                origin.Y + x * axes.Xy + y * axes.Yy,
-                origin.Z + x * axes.Xz + y * axes.Yz,
-            )
-
-        curve = part.Curves.CreateLine(model_point(start), model_point(end))
+        curve = part.Curves.CreateLine(
+            self._model_point(sketch, start), self._model_point(sketch, end)
+        )
         sketch.AddGeometry(curve, self.nxopen.Sketch.InferConstraintsOption.InferNoConstraints)
         return self._reference(curve, "curve", part, "Line")
+
+    def _model_point(self, sketch: Any, point: dict[str, Any]) -> Any:
+        origin, axes = sketch.Origin, sketch.Orientation.Element
+        x, y = float(point["x"]), float(point["y"])
+        return self.nxopen.Point3d(
+            origin.X + x * axes.Xx + y * axes.Yx,
+            origin.Y + x * axes.Xy + y * axes.Yy,
+            origin.Z + x * axes.Xz + y * axes.Yz,
+        )
+
+    def _add_arc(
+        self,
+        sketch_id: str,
+        center: dict[str, Any],
+        radius: float,
+        start_deg: float,
+        end_deg: float,
+    ) -> dict[str, Any]:
+        part = self._work_part()
+        sketch = self.objects.resolve(
+            sketch_id, expected_kind="sketch", part_id=self._part_id(part)
+        )
+        arc = part.Curves.CreateArc(
+            self._model_point(sketch, center),
+            sketch.Orientation,
+            float(radius),
+            math.radians(start_deg),
+            math.radians(end_deg),
+        )
+        sketch.AddGeometry(arc, self.nxopen.Sketch.InferConstraintsOption.InferNoConstraints)
+        return {"object": self._reference(arc, "curve", part, "Arc")}
 
     def _sketch_line(
         self,
@@ -528,16 +908,7 @@ class NXOpenExecutor:
         )
         return {"object": reference.model_dump(), "message": f"Finished sketch: {reference.name}"}
 
-    def _extrude(self, sketch_id: str, distance: float, reverse: bool = False) -> dict[str, Any]:
-        if distance <= 0:
-            raise NXToolError("NX_INVALID_ARGUMENT", "distance must be greater than zero")
-        part = self._work_part()
-        sketch = self.objects.resolve(
-            sketch_id,
-            expected_kind="sketch",
-            part_id=self._part_id(part),
-        )
-        bodies_before = list(part.Bodies)
+    def _profile_section(self, part: Any, sketch: Any) -> Any:
         section = part.Sections.CreateSection()
         rule = part.ScRuleFactory.CreateRuleCurveFeature(
             [sketch.Feature],
@@ -553,6 +924,84 @@ class NXOpenExecutor:
             self.nxopen.Section.Mode.Create,
             False,
         )
+        return section
+
+    def _solid_result(self, part: Any, feature: Any, count: int) -> dict[str, Any]:
+        bodies = feature.GetBodies()
+        if len(bodies) != 1 or not bodies[0].IsSolidBody or len(list(part.Bodies)) != count:
+            raise NXToolError("NX_OPERATION_FAILED", "Expected exactly one result solid")
+        return {
+            "feature": self._reference(feature, "feature", part, feature.FeatureType),
+            "body": self._reference(bodies[0], "body", part, "Body"),
+        }
+
+    def _revolve_solid(self, sketch_id: str, axis: str) -> dict[str, Any]:
+        part = self._work_part()
+        sketch = self.objects.resolve(
+            sketch_id, expected_kind="sketch", part_id=self._part_id(part)
+        )
+        count = len(list(part.Bodies))
+        matrix = sketch.Orientation.Element
+        direction = (
+            (matrix.Xx, matrix.Xy, matrix.Xz) if axis == "x" else (matrix.Yx, matrix.Yy, matrix.Yz)
+        )
+        builder = part.Features.CreateRevolveBuilder(None)
+        try:
+            builder.Section = self._profile_section(part, sketch)
+            update = self.nxopen.SmartObject.UpdateOption.WithinModeling
+            origin = part.Points.CreatePoint(sketch.Origin)
+            vector = part.Directions.CreateDirection(
+                sketch.Origin, self.nxopen.Vector3d(*direction), update
+            )
+            builder.Axis = part.Axes.CreateAxis(origin, vector, update)
+            builder.Limits.StartExtend.Value.RightHandSide = "0"
+            builder.Limits.EndExtend.Value.RightHandSide = "360"
+            builder.BooleanOperation.Type = (
+                self.nxopen.GeometricUtilities.BooleanOperation.BooleanType.Create
+            )
+            feature = builder.CommitFeature()
+        finally:
+            builder.Destroy()
+        return self._solid_result(part, feature, count + 1)
+
+    def _combine_solids(self, body_id: str, other_body_id: str, operation: str) -> dict[str, Any]:
+        part, target = self._mechanical_body(body_id)
+        _, tool = self._mechanical_body(other_body_id)
+        if target.Tag == tool.Tag:
+            raise NXToolError("NX_INVALID_ARGUMENT", "Choose two distinct bodies")
+        count = len(list(part.Bodies))
+
+        def collector(body: Any) -> Any:
+            result = part.ScCollectors.CreateCollector()
+            result.ReplaceRules([part.ScRuleFactory.CreateRuleBodyDumb([body])], False)
+            return result
+
+        builder = part.Features.CreateBooleanBuilderUsingCollector(None)
+        try:
+            builder.Operation = getattr(
+                self.nxopen.Features.Feature.BooleanType, operation.capitalize()
+            )
+            builder.TargetBodyCollector = collector(target)
+            builder.ToolBodyCollector = collector(tool)
+            builder.CopyTargets = False
+            builder.CopyTools = False
+            feature = builder.CommitFeature()
+        finally:
+            builder.Destroy()
+        self.objects.invalidate_part(self._part_id(part))
+        return self._solid_result(part, feature, count - 1)
+
+    def _extrude(self, sketch_id: str, distance: float, reverse: bool = False) -> dict[str, Any]:
+        if distance <= 0:
+            raise NXToolError("NX_INVALID_ARGUMENT", "distance must be greater than zero")
+        part = self._work_part()
+        sketch = self.objects.resolve(
+            sketch_id,
+            expected_kind="sketch",
+            part_id=self._part_id(part),
+        )
+        bodies_before = list(part.Bodies)
+        section = self._profile_section(part, sketch)
         direction = part.Directions.CreateDirection(
             sketch,
             self.nxopen.Sense.Reverse if reverse else self.nxopen.Sense.Forward,

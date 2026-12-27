@@ -1,6 +1,6 @@
 # M1 implementation and validation status
 
-Updated: 2026-10-01 (Asia/Shanghai). Initial implementation: 2026-09-30.
+Updated: 2026-12-27 (Asia/Shanghai). Initial implementation: 2026-09-30.
 Tracking spec: [Roadmap #10, M1](https://github.com/DreamEnding/NX_MCP/issues/10).
 Scope: M1 only. M2 contracts and measurement tools are not part of this change.
 
@@ -8,6 +8,27 @@ The remaining M1 development work is implemented and locally reviewed.
 **M1 release acceptance is still pending**: this checkout is uncommitted, and
 there is no NX2206 installation on this machine. Keep `0.2.0.dev0`; no release
 tag was created. Follow [RELEASE.md](../RELEASE.md) for the final candidate gate.
+
+## Development restart checks
+
+The uncommitted tree at base `618da9b` ran on Windows with NX 2506.4021.
+These checks exercise the development builds and do not certify NX2206.
+
+- 2026-12-27, Python batch. The unmodified repository test passed in
+  57.91 s using its original 120 s startup deadline. The client reconnected
+  after a complete NX process restart and verified token rotation and
+  descriptor cleanup. Local report `build/batch-restart-20261227-191451/restart.xml`.
+- 2026-12-27, C# GUI. The [isolated GUI driver](real-nx-validation.md)
+  ran the existing operator test in 53.84 s. The same client observed
+  disconnect, a new NX PID, token rotation, the original process exiting,
+  and the same installation, release and executable build. Local report
+  `build/gui-restart-50a7f4f0-4d4a-40a0-8917-895076c9e6ba/restart.xml`.
+- 2026-12-26, Python batch. The first attempt timed out during cold startup
+  at 120 s. A disposable test copy with a 300 s startup allowance passed in
+  148.451 s, including token rotation, descriptor cleanup and reconnection.
+  See `build/restart-p7-20261226-213301/restart.xml` and
+  `build/restart-p7-20261226-213609/restart.xml`. The repository test and
+  product timeouts were unchanged.
 
 ## Requirement trace
 

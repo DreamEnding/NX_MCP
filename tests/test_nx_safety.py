@@ -48,6 +48,24 @@ def test_invalid_arguments_do_not_create_undo_marks(executor, method, params):
     assert executor.session.next_mark == 1
 
 
+@pytest.mark.parametrize(
+    "method,params",
+    [
+        ("nx_extrude", {"distance": 10}),
+        ("nx_sketch_line", {"start": {"x": 0, "y": 0}, "end": {"x": 1, "y": 1}}),
+        ("nx_sketch_rectangle", {"corner1": {"x": 0, "y": 0}, "corner2": {"x": 1, "y": 1}}),
+    ],
+)
+def test_unknown_units_stop_dimensional_writes_before_undo(executor, method, params):
+    sketch = executor.execute("nx_create_sketch", {})["object"]["id"]
+    next_mark = executor.session.next_mark
+    executor.session.Parts.Work.PartUnits = "unknown"
+    with pytest.raises(NXToolError) as caught:
+        executor.execute(method, {"sketch_id": sketch, **params})
+    assert caught.value.code == "NX_UNSUPPORTED_UNITS"
+    assert executor.session.next_mark == next_mark
+
+
 @pytest.mark.parametrize("method", ["nx_save_part", "nx_close_part"])
 def test_saving_outside_part_is_rejected(executor, method):
     part = executor.session.Parts.Work
@@ -87,6 +105,26 @@ def test_part_switch_prevents_cross_part_undo(executor):
         executor.execute("nx_undo", {})
     assert caught.value.code == "NX_UNDO_UNAVAILABLE"
     assert executor.session.undo_to_marks == []
+
+
+def test_recycled_native_tags_do_not_restore_old_references(executor):
+    first = executor.execute("nx_status", {})["active_part"]
+    sketch = executor.execute("nx_create_sketch", {})["object"]
+    old = executor.session.Parts.Work
+    replacement = FakePart(old.Name, old.Tag)
+    replacement.FullPath = old.FullPath
+    executor.session.Parts._set_active(replacement)
+    current = executor.execute("nx_status", {})["active_part"]
+    assert first["part_id"] != current["part_id"]
+    with pytest.raises(NXToolError) as error:
+        executor.execute("nx_undo", {})
+    assert error.value.code == "NX_UNDO_UNAVAILABLE"
+    fresh = executor.execute("nx_create_sketch", {})["object"]
+    assert fresh["id"] != sketch["id"]
+    with pytest.raises(NXToolError) as error:
+        executor.execute("nx_finish_sketch", {"sketch_id": sketch["id"]})
+    assert error.value.code == "NX_OBJECT_STALE"
+    assert replacement.Sketches.values[-1].active
 
 
 def fail_third_line(executor, monkeypatch):

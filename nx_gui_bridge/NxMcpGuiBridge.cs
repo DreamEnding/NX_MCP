@@ -737,10 +737,16 @@ namespace NxMcp.GuiBridge
         private static readonly HashSet<string> Mutations = new HashSet<string>
         {
             "nx_create_sketch", "nx_sketch_line", "nx_sketch_rectangle", "nx_finish_sketch", "nx_extrude",
+            "nx_add_arc",
+            "nx_through_hole",
+            "nx_finish_edge",
+            "nx_hole_group",
+            "nx_revolve_solid", "nx_combine_solids",
         };
 
         private static readonly HashSet<string> Queries = new HashSet<string>
         {
+            "nx_inspect_box", "nx_inspect_volume", "nx_inspect_distance",
             "nx_status", "nx_list_sketches", "nx_list_bodies", "nx_list_features",
         };
 
@@ -767,8 +773,17 @@ namespace NxMcp.GuiBridge
             Add("nx_list_sketches", delegate { return ListObjects("sketch"); });
             Add("nx_list_bodies", delegate { return ListObjects("body"); });
             Add("nx_list_features", delegate { return ListObjects("feature"); });
+            Add("nx_inspect_box", InspectBox, "body_id");
+            Add("nx_inspect_volume", InspectVolume, "body_id");
+            Add("nx_inspect_distance", InspectDistance, "body_id", "other_body_id");
             Add("nx_create_sketch", CreateSketch, Opt("plane", "XY"), Opt("name", null));
             Add("nx_sketch_line", SketchLine, "sketch_id", "start", "end");
+            Add("nx_add_arc", AddArc, "sketch_id", "center", "radius", "start_deg", "end_deg");
+            Add("nx_through_hole", ThroughHole, "body_id", "center", "diameter");
+            Add("nx_finish_edge", FinishEdge, "body_id", "corner", "kind", "size");
+            Add("nx_hole_group", HoleGroup, "body_id", "centers", "diameter");
+            Add("nx_revolve_solid", RevolveSolid, "sketch_id", "axis");
+            Add("nx_combine_solids", CombineSolids, "body_id", "other_body_id", "operation");
             Add("nx_sketch_rectangle", SketchRectangle, "sketch_id", "corner1", "corner2");
             Add("nx_finish_sketch", FinishSketch, "sketch_id");
             Add("nx_extrude", Extrude, "sketch_id", "distance", Opt("reverse", false));
@@ -807,6 +822,10 @@ namespace NxMcp.GuiBridge
 
         public Dictionary<string, object> Execute(string method, Dictionary<string, object> parameters)
         {
+            if ((method == "nx_add_arc" || method == "nx_through_hole" || method == "nx_finish_edge" ||
+                method == "nx_hole_group" || method == "nx_revolve_solid" || method == "nx_combine_solids") &&
+                Environment.GetEnvironmentVariable("NX_MCP_ENABLE_MECHANICAL") != "1")
+                throw new NxToolError("NX_TOOL_NOT_FOUND", "Mechanical tools are disabled on this bridge");
             Part part = WorkPart(false);
             string partId = part != null ? PartId(part) : null;
             SyncUndoPart(partId);
@@ -832,7 +851,12 @@ namespace NxMcp.GuiBridge
             {
                 if (Mutations.Contains(method))
                 {
-                    WorkPart(true);
+                    Part work = WorkPart(true);
+                    if (method != "nx_finish_sketch") NativeUnits(work);
+                    if (values.ContainsKey("body_id") || method == "nx_revolve_solid")
+                        workspace.EnsureInside(work.FullPath);
+                    if (values.ContainsKey("body_id")) ResolveBody(work, values["body_id"]);
+                    if (values.ContainsKey("other_body_id")) ResolveBody(work, values["other_body_id"]);
                     undoMark = session.SetUndoMark(Session.MarkVisibility.Visible, "NX MCP: " + method);
                     marked = true;
                 }
@@ -909,7 +933,11 @@ namespace NxMcp.GuiBridge
         {
             CheckChoice(values, "units", "mm", "inch");
             CheckChoice(values, "plane", "XY", "XZ", "YZ");
-            foreach (string field in new[] { "path", "sketch_id" })
+            CheckChoice(values, "axis", "x", "y");
+            CheckChoice(values, "operation", "unite", "subtract", "intersect");
+            if (values.ContainsKey("operation") && object.Equals(values["body_id"], values["other_body_id"]))
+                throw Invalid("Choose two distinct bodies");
+            foreach (string field in new[] { "path", "sketch_id", "body_id", "other_body_id" })
             {
                 if (values.ContainsKey(field))
                 {
@@ -936,7 +964,32 @@ namespace NxMcp.GuiBridge
                 throw Invalid("distance must be greater than zero");
             }
             var points = new Dictionary<string, double[]>();
-            foreach (string field in new[] { "start", "end", "corner1", "corner2" })
+            if (values.ContainsKey("centers"))
+            {
+                var centers = values["centers"] as List<object>;
+                if (centers == null || centers.Count < 2 || centers.Count > 16)
+                    throw Invalid("Expected 2 to 16 hole centers");
+                foreach (var item in centers)
+                {
+                    var center = item as Dictionary<string, object>;
+                    if (center == null || center.Count != 2 || !center.ContainsKey("x") || !center.ContainsKey("y"))
+                        throw Invalid("Each center must contain x and y");
+                    Number(center["x"]);
+                    Number(center["y"]);
+                }
+            }
+            CheckChoice(values, "kind", "fillet", "chamfer");
+            if (values.ContainsKey("size") && Number(values["size"]) <= 0)
+                throw Invalid("Edge size must be positive");
+            if (values.ContainsKey("diameter") && Number(values["diameter"]) <= 0)
+                throw Invalid("Diameter must be positive");
+            if (values.ContainsKey("radius"))
+            {
+                double start = Number(values["start_deg"]), end = Number(values["end_deg"]);
+                if (Number(values["radius"]) <= 0 || start < 0 || start >= end || end > 360)
+                    throw Invalid("Require radius > 0 and 0 <= start < end <= 360");
+            }
+            foreach (string field in new[] { "start", "end", "corner1", "corner2", "center", "corner" })
             {
                 if (values.ContainsKey(field))
                 {
@@ -1036,6 +1089,10 @@ namespace NxMcp.GuiBridge
         {
             if (undoPartId != partId)
             {
+                if (undoPartId != null) objects.InvalidatePart(undoPartId);
+#if COPILOT
+                plateTask = null;
+#endif
                 undoMarks.Clear();
                 undoPartId = partId;
             }
@@ -1060,9 +1117,13 @@ namespace NxMcp.GuiBridge
                 : "clr" + System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(value).ToString(CultureInfo.InvariantCulture);
         }
 
-        private static string PartId(Part part)
+        // NX can recycle both part and sketch tags when a user closes a part outside MCP.
+        private readonly System.Runtime.CompilerServices.ConditionalWeakTable<Part, string> partIds =
+            new System.Runtime.CompilerServices.ConditionalWeakTable<Part, string>();
+
+        private string PartId(Part part)
         {
-            return "part_" + Identity(part);
+            return partIds.GetValue(part, ignored => "part_" + Guid.NewGuid().ToString("N"));
         }
 
         private static string Name(NXObject value, string fallback)
@@ -1110,13 +1171,7 @@ namespace NxMcp.GuiBridge
         private Dictionary<string, object> Status(Dictionary<string, object> values)
         {
             Part part = WorkPart(false);
-            string units = null;
-            if (part != null)
-            {
-                if (part.PartUnits == BasePart.Units.Millimeters) units = "mm";
-                else if (part.PartUnits == BasePart.Units.Inches) units = "inch";
-                else throw new NxToolError("NX_UNSUPPORTED_UNITS", "Unrecognized work part units");
-            }
+            string units = part == null ? null : NativeUnits(part);
             return Result(
                 "connected", true,
                 "nx_version", nxVersion,
@@ -1124,6 +1179,238 @@ namespace NxMcp.GuiBridge
                 "bridge_implementation", "csharp_gui",
                 "units", units,
                 "active_part", part != null ? Reference(part, "part", part, "Part") : null);
+        }
+
+        private static string NativeUnits(Part part)
+        {
+            if (part.PartUnits == BasePart.Units.Millimeters) return "mm";
+            if (part.PartUnits == BasePart.Units.Inches) return "inch";
+            throw new NxToolError("NX_UNSUPPORTED_UNITS", "Unrecognized work part units");
+        }
+
+        private Body ResolveBody(Part part, object id)
+        {
+            return (Body)objects.Resolve((string)id, "body", PartId(part));
+        }
+
+        private static Dictionary<string, object> Coordinates(double[] xyz)
+        {
+            return Result("x", xyz[0], "y", xyz[1], "z", xyz[2]);
+        }
+
+        private Dictionary<string, object> InspectBox(Dictionary<string, object> values)
+        {
+            Part part = WorkPart(true);
+            Body body = ResolveBody(part, values["body_id"]);
+            string units = NativeUnits(part);
+            // Query exact extrema along absolute axes. Creating even a temporary CSYS
+            // marks a saved part as modified on NX 2506.
+            var modl = UFSession.GetUFSession().Modl;
+            var low = new double[3];
+            var high = new double[3];
+            var size = new double[3];
+            var axes = new[] { new double[] { 1, 0, 0 }, new double[] { 0, 1, 0 }, new double[] { 0, 0, 1 } };
+            Face[] faces = body.GetFaces();
+            for (int i = 0; i < 3; i++)
+            {
+                high[i] = double.NegativeInfinity;
+                low[i] = double.PositiveInfinity;
+                double[] direction = (double[])axes[i].Clone();
+                double[] second = axes[(i + 1) % 3], third = axes[(i + 2) % 3];
+                var point = new double[3];
+                Tag extreme;
+                foreach (Face face in faces)
+                {
+                    direction[i] = 1;
+                    modl.AskExtreme(face.Tag, direction, second, third, out extreme, point);
+                    high[i] = Math.Max(high[i], point[i]);
+                    direction[i] = -1;
+                    modl.AskExtreme(face.Tag, direction, second, third, out extreme, point);
+                    low[i] = Math.Min(low[i], point[i]);
+                }
+                size[i] = high[i] - low[i];
+                if (!(size[i] >= 0) || double.IsInfinity(size[i]))
+                    throw new NxToolError("NX_API_ERROR", "Invalid bounding box");
+            }
+            return Result("min", Coordinates(low), "max", Coordinates(high),
+                "dimensions", Coordinates(size), "units", units,
+                "coordinate_system", "work_part_absolute", "exact", true);
+        }
+
+        private Dictionary<string, object> InspectVolume(Dictionary<string, object> values)
+        {
+            Part part = WorkPart(true);
+            Body body = ResolveBody(part, values["body_id"]);
+            string units = NativeUnits(part);
+            if (!body.IsSolidBody)
+                throw new NxToolError("NX_NOT_SOLID", "Volume requires a solid body");
+            // UF mass units 4 and 1 report cubic metres and cubic inches respectively.
+            var accuracy = new double[11];
+            accuracy[0] = 0.999;
+            var properties = new double[47];
+            UFSession.GetUFSession().Modl.AskMassProps3d(new[] { body.Tag }, 1, 1,
+                units == "mm" ? 4 : 1, 1.0, 1, accuracy, properties, new double[13]);
+            double volume = properties[1] * (units == "mm" ? 1e9 : 1);
+            if (!(volume > 0) || double.IsInfinity(volume))
+                throw new NxToolError("NX_API_ERROR", "Invalid body volume");
+            return Result("volume", volume, "units", units + "^3");
+        }
+
+        private Body MechanicalBody(Part part, Dictionary<string, object> values)
+        {
+            Body body = ResolveBody(part, values["body_id"]);
+            if (NativeUnits(part) != "mm" || !body.IsSolidBody || body.IsOccurrence ||
+                session.Parts.Display != part || part.ComponentAssembly.RootComponent != null)
+                throw Invalid("Select a native solid in a standalone mm work part");
+            return body;
+        }
+
+        private Dictionary<string, object> FinishEdge(Dictionary<string, object> values)
+        {
+            Part part = WorkPart(true);
+            Body body = MechanicalBody(part, values);
+            var dims = (Dictionary<string, object>)InspectBox(values)["dimensions"];
+            double dx = (double)dims["x"], dy = (double)dims["y"], dz = (double)dims["z"];
+            double before = (double)InspectVolume(values)["volume"];
+            double size = Number(values["size"]);
+            if (body.GetFaces().Length != 6 || size >= Math.Min(dx, dy) || Math.Abs(before - dx*dy*dz) > 1e-3)
+                throw Invalid("Expected a plain mm block and size below both XY spans");
+            double x = Coordinate(values["corner"], "x"), y = Coordinate(values["corner"], "y");
+            Edge selected = null;
+            foreach (Edge edge in body.GetEdges())
+            {
+                Point3d a, b;
+                edge.GetVertices(out a, out b);
+                if (Math.Abs(Math.Abs(a.Z - b.Z) - dz) > 1e-6 ||
+                    Math.Abs(a.X - x) > 1e-6 || Math.Abs(b.X - x) > 1e-6 ||
+                    Math.Abs(a.Y - y) > 1e-6 || Math.Abs(b.Y - y) > 1e-6) continue;
+                if (selected != null) throw Invalid("Ambiguous edge");
+                selected = edge;
+            }
+            if (selected == null) throw Invalid("Select a unique vertical corner edge");
+            bool fillet = (string)values["kind"] == "fillet";
+            FeatureBuilder builder = fillet ? (FeatureBuilder)part.Features.CreateEdgeBlendBuilder(null)
+                : part.Features.CreateChamferBuilder(null);
+            Feature feature;
+            try
+            {
+                var collector = part.ScCollectors.CreateCollector();
+                var rule = part.ScRuleFactory.CreateRuleEdgeDumb(new[] { selected });
+                collector.ReplaceRules(new SelectionIntentRule[] { rule }, false);
+                string dimension = size.ToString("R", CultureInfo.InvariantCulture);
+                if (fillet) ((EdgeBlendBuilder)builder).AddChainset(collector, dimension);
+                else
+                {
+                    var chamfer = (ChamferBuilder)builder;
+                    chamfer.SmartCollector = collector;
+                    chamfer.Option = ChamferBuilder.ChamferOption.SymmetricOffsets;
+                    chamfer.FirstOffsetExp.RightHandSide = dimension;
+                }
+                feature = builder.CommitFeature();
+            }
+            finally { builder.Destroy(); }
+            double removed = before - (double)InspectVolume(values)["volume"];
+            double target = size * size * dz * (fillet ? 1 - Math.PI / 4 : 0.5);
+            if (!(removed > 0) || Math.Abs(removed - target) > 1e-3)
+                throw Invalid("Edge volume check failed");
+            return Result("object", Reference(feature, "feature", part, (string)values["kind"]));
+        }
+
+        private Dictionary<string, object> HoleGroup(Dictionary<string, object> values)
+        {
+            var holes = new List<object>();
+            foreach (object center in (List<object>)values["centers"])
+            {
+                var hole = Result("body_id", values["body_id"], "center", center, "diameter", values["diameter"]);
+                holes.Add(ThroughHole(hole)["object"]);
+            }
+            return Result("objects", holes);
+        }
+
+        private Dictionary<string, object> ThroughHole(Dictionary<string, object> values)
+        {
+            Part part = WorkPart(true);
+            Body body = MechanicalBody(part, values);
+            double x = Coordinate(values["center"], "x"), y = Coordinate(values["center"], "y");
+            double d = Number(values["diameter"]);
+            var box = InspectBox(values);
+            var low = (Dictionary<string, object>)box["min"];
+            var high = (Dictionary<string, object>)box["max"];
+            double z0 = (double)low["z"], z1 = (double)high["z"];
+            if (x - d / 2 <= (double)low["x"] || x + d / 2 >= (double)high["x"] ||
+                y - d / 2 <= (double)low["y"] || y + d / 2 >= (double)high["y"])
+                throw Invalid("Hole must lie strictly inside the plate");
+            Tag top = Tag.Null, bottom = Tag.Null;
+            var modl = UFSession.GetUFSession().Modl;
+            int sides = 0;
+            foreach (Face face in body.GetFaces())
+            {
+                int type, normal;
+                double radius, extra;
+                var point = new double[3];
+                var axis = new double[3];
+                var bounds = new double[6];
+                modl.AskFaceData(face.Tag, out type, point, axis, bounds, out radius, out extra, out normal);
+                if (type == 16 && Math.Abs(axis[2]) > 1 - 1e-8 &&
+                    Math.Abs(bounds[2] - z0) <= 1e-6 && Math.Abs(bounds[5] - z1) <= 1e-6)
+                {
+                    if (Math.Pow(point[0] - x, 2) + Math.Pow(point[1] - y, 2) <= Math.Pow(radius + d / 2, 2))
+                        throw Invalid("Hole intersects an existing cylinder");
+                }
+                else if (type == 22 && Math.Abs(axis[2]) > 1 - 1e-8)
+                {
+                    if (Math.Abs(point[2] - z1) <= 1e-6 && top == Tag.Null) top = face.Tag;
+                    else if (Math.Abs(point[2] - z0) <= 1e-6 && bottom == Tag.Null) bottom = face.Tag;
+                    else throw Invalid("Ambiguous plate faces");
+                }
+                else if (type == 22 && (Math.Abs(axis[0]) > 1 - 1e-8 || Math.Abs(axis[1]) > 1 - 1e-8))
+                    sides++;
+                else throw Invalid("Expected a horizontal rectangular plate");
+            }
+            if (sides != 4 || top == Tag.Null || bottom == Tag.Null)
+                throw Invalid("Expected four sides and unique top and bottom faces");
+
+            double before = (double)InspectVolume(values)["volume"];
+            Tag tag;
+            modl.CreateSimpleHole(new[] { x, y, z1 }, new[] { 0.0, 0.0, -1.0 },
+                d.ToString("R", CultureInfo.InvariantCulture), (z1 - z0).ToString("R", CultureInfo.InvariantCulture),
+                "118", top, bottom, out tag);
+            double removed = before - (double)InspectVolume(values)["volume"];
+            if (!(removed > 0) || Math.Abs(removed - Math.PI * d * d * (z1 - z0) / 4) > 1e-3)
+                throw Invalid("Hole volume check failed");
+            foreach (Feature feature in part.Features)
+            {
+                if (feature.Tag != tag || feature.FeatureType != "SIMPLE HOLE") continue;
+                foreach (Face face in feature.GetFaces())
+                {
+                    int type, normal;
+                    double radius, extra;
+                    var point = new double[3];
+                    var axis = new double[3];
+                    var bounds = new double[6];
+                    modl.AskFaceData(face.Tag, out type, point, axis, bounds, out radius, out extra, out normal);
+                    if (type == 16 && Math.Abs(axis[2]) > 1 - 1e-8 && Math.Abs(2 * radius - d) <= 1e-6 &&
+                        Math.Abs(point[0] - x) <= 1e-6 && Math.Abs(point[1] - y) <= 1e-6 &&
+                        Math.Abs(bounds[2] - z0) <= 1e-6 && Math.Abs(bounds[5] - z1) <= 1e-6)
+                        return Result("object", Reference(feature, "feature", part, "Through hole"));
+                }
+            }
+            throw Invalid("Hole axis, position, diameter or depth check failed");
+        }
+
+        private Dictionary<string, object> InspectDistance(Dictionary<string, object> values)
+        {
+            Part part = WorkPart(true);
+            Body first = ResolveBody(part, values["body_id"]);
+            Body second = ResolveBody(part, values["other_body_id"]);
+            string units = NativeUnits(part);
+            Point3d a, b;
+            double accuracy;
+            double gap = first.Tag == second.Tag ? 0 :
+                session.Measurement.GetMinimumDistance(first, second, out a, out b, out accuracy);
+            if (!(gap >= 0) || double.IsInfinity(gap))
+                throw new NxToolError("NX_API_ERROR", "Invalid body distance");
+            return Result("distance", gap, "units", units);
         }
 
         private Dictionary<string, object> ListObjects(string kind)
@@ -1336,16 +1623,17 @@ namespace NxMcp.GuiBridge
         {
             string plane = (string)values["plane"];
             string name = values["name"] as string;
-            Vector3d normal = plane == "XY" ? new Vector3d(0.0, 0.0, 1.0)
-                : plane == "XZ" ? new Vector3d(0.0, 1.0, 0.0) : new Vector3d(1.0, 0.0, 0.0);
+            var x = plane == "YZ" ? new Vector3d(0, 1, 0) : new Vector3d(1, 0, 0);
+            var y = plane == "XY" ? new Vector3d(0, 1, 0) : new Vector3d(0, 0, plane == "XZ" ? -1 : 1);
             Part part = WorkPart(true);
-            Plane placement = part.Planes.CreatePlane(
-                new Point3d(0.0, 0.0, 0.0), normal, SmartObject.UpdateOption.WithinModeling);
+            var update = SmartObject.UpdateOption.WithinModeling;
+            var transform = part.Xforms.CreateXform(new Point3d(0, 0, 0), x, y, update, 1.0);
             SketchInPlaceBuilder builder = part.Sketches.CreateSketchInPlaceBuilder2(null);
             NXObject committed;
             try
             {
-                builder.PlaneReference = placement;
+                // NX 2506 infers the attachment from Csystem. Forcing NewCsys fails at commit.
+                builder.Csystem = part.CoordinateSystems.CreateCoordinateSystem(transform, update);
                 committed = builder.Commit();
             }
             finally
@@ -1353,6 +1641,12 @@ namespace NxMcp.GuiBridge
                 builder.Destroy();
             }
             var sketch = (Sketch)committed;
+            var o = sketch.Origin;
+            var m = sketch.Orientation.Element;
+            foreach (double delta in new[] { o.X, o.Y, o.Z, m.Xx - x.X, m.Xy - x.Y, m.Xz - x.Z,
+                m.Yx - y.X, m.Yy - y.Y, m.Yz - y.Z })
+                if (!(Math.Abs(delta) <= 1e-8))
+                    throw new NxToolError("NX_OPERATION_FAILED", "Unexpected " + plane + " sketch frame");
             if (!string.IsNullOrEmpty(name))
             {
                 sketch.SetName(name);
@@ -1388,6 +1682,18 @@ namespace NxMcp.GuiBridge
             Line line = part.Curves.CreateLine(ModelPoint(origin, axes, x1, y1), ModelPoint(origin, axes, x2, y2));
             sketch.AddGeometry(line, Sketch.InferConstraintsOption.InferNoConstraints);
             return Reference(line, "curve", part, "Line");
+        }
+
+        private Dictionary<string, object> AddArc(Dictionary<string, object> values)
+        {
+            Part part = WorkPart(true);
+            Sketch sketch = ResolveSketch(values, part);
+            Point3d center = ModelPoint(sketch.Origin, sketch.Orientation.Element,
+                Coordinate(values["center"], "x"), Coordinate(values["center"], "y"));
+            Arc arc = part.Curves.CreateArc(center, sketch.Orientation, Number(values["radius"]),
+                Number(values["start_deg"]) * Math.PI / 180, Number(values["end_deg"]) * Math.PI / 180);
+            sketch.AddGeometry(arc, Sketch.InferConstraintsOption.InferNoConstraints);
+            return Result("object", Reference(arc, "curve", part, "Arc"));
         }
 
         private Dictionary<string, object> SketchLine(Dictionary<string, object> values)
@@ -1435,6 +1741,91 @@ namespace NxMcp.GuiBridge
             return Result("object", reference.ToDictionary(), "message", "Finished sketch: " + reference.Name);
         }
 
+        private static Section ProfileSection(Part part, Sketch sketch)
+        {
+            Section section = part.Sections.CreateSection();
+            SelectionIntentRuleOptions ruleOptions = part.ScRuleFactory.CreateRuleOptions();
+            CurveFeatureRule rule = part.ScRuleFactory.CreateRuleCurveFeature(
+                new Feature[] { sketch.Feature }, null, ruleOptions);
+            ruleOptions.Dispose();
+            section.AddToSection(
+                new SelectionIntentRule[] { rule },
+                null,
+                null,
+                null,
+                new Point3d(0.0, 0.0, 0.0),
+                Section.Mode.Create,
+                false);
+            return section;
+        }
+
+        private Dictionary<string, object> SolidResult(Part part, Feature feature, int count)
+        {
+            var result = feature as BodyFeature;
+            var bodies = result == null ? new Body[0] : result.GetBodies();
+            if (bodies.Length != 1 || !bodies[0].IsSolidBody || part.Bodies.ToArray().Length != count)
+                throw new NxToolError("NX_OPERATION_FAILED", "Expected exactly one result solid");
+            return Result("feature", Reference(feature, "feature", part, feature.FeatureType),
+                "body", Reference(bodies[0], "body", part, "Body"));
+        }
+
+        private Dictionary<string, object> RevolveSolid(Dictionary<string, object> values)
+        {
+            Part part = WorkPart(true);
+            Sketch sketch = ResolveSketch(values, part);
+            int count = part.Bodies.ToArray().Length;
+            Matrix3x3 m = sketch.Orientation.Element;
+            var vector = (string)values["axis"] == "x" ? new Vector3d(m.Xx, m.Xy, m.Xz) : new Vector3d(m.Yx, m.Yy, m.Yz);
+            var builder = part.Features.CreateRevolveBuilder(null);
+            Feature feature;
+            try
+            {
+                builder.Section = ProfileSection(part, sketch);
+                var update = SmartObject.UpdateOption.WithinModeling;
+                var origin = part.Points.CreatePoint(sketch.Origin);
+                var direction = part.Directions.CreateDirection(sketch.Origin, vector, update);
+                builder.Axis = part.Axes.CreateAxis(origin, direction, update);
+                builder.Limits.StartExtend.Value.RightHandSide = "0";
+                builder.Limits.EndExtend.Value.RightHandSide = "360";
+                builder.BooleanOperation.Type = BooleanOperation.BooleanType.Create;
+                feature = builder.CommitFeature();
+            }
+            finally { builder.Destroy(); }
+            return SolidResult(part, feature, count + 1);
+        }
+
+        private static ScCollector BodyCollector(Part part, Body body)
+        {
+            var collector = part.ScCollectors.CreateCollector();
+            var rule = part.ScRuleFactory.CreateRuleBodyDumb(new[] { body });
+            collector.ReplaceRules(new SelectionIntentRule[] { rule }, false);
+            return collector;
+        }
+
+        private Dictionary<string, object> CombineSolids(Dictionary<string, object> values)
+        {
+            Part part = WorkPart(true);
+            Body target = MechanicalBody(part, values);
+            Body tool = MechanicalBody(part, Result("body_id", values["other_body_id"]));
+            if (target.Tag == tool.Tag) throw Invalid("Choose two distinct bodies");
+            int count = part.Bodies.ToArray().Length;
+            var builder = part.Features.CreateBooleanBuilderUsingCollector(null);
+            Feature feature;
+            try
+            {
+                string operation = (string)values["operation"];
+                builder.Operation = operation == "unite" ? Feature.BooleanType.Unite :
+                    operation == "subtract" ? Feature.BooleanType.Subtract : Feature.BooleanType.Intersect;
+                builder.TargetBodyCollector = BodyCollector(part, target);
+                builder.ToolBodyCollector = BodyCollector(part, tool);
+                builder.CopyTargets = builder.CopyTools = false;
+                feature = builder.CommitFeature();
+            }
+            finally { builder.Destroy(); }
+            objects.InvalidatePart(PartId(part));
+            return SolidResult(part, feature, count - 1);
+        }
+
         private Dictionary<string, object> Extrude(Dictionary<string, object> values)
         {
             double distance = Number(values["distance"]);
@@ -1450,19 +1841,7 @@ namespace NxMcp.GuiBridge
             {
                 bodiesBefore.Add(Identity(existing));
             }
-            Section section = part.Sections.CreateSection();
-            SelectionIntentRuleOptions ruleOptions = part.ScRuleFactory.CreateRuleOptions();
-            CurveFeatureRule rule = part.ScRuleFactory.CreateRuleCurveFeature(
-                new Feature[] { sketch.Feature }, null, ruleOptions);
-            ruleOptions.Dispose();
-            section.AddToSection(
-                new SelectionIntentRule[] { rule },
-                null,
-                null,
-                null,
-                new Point3d(0.0, 0.0, 0.0),
-                Section.Mode.Create,
-                false);
+            Section section = ProfileSection(part, sketch);
             Direction direction = part.Directions.CreateDirection(
                 sketch, reverse ? Sense.Reverse : Sense.Forward, SmartObject.UpdateOption.WithinModeling);
             ExtrudeBuilder builder = part.Features.CreateExtrudeBuilder(null);
@@ -1472,7 +1851,9 @@ namespace NxMcp.GuiBridge
                 builder.Section = section;
                 builder.Direction = direction;
                 builder.Limits.StartExtend.Value.RightHandSide = "0";
-                builder.Limits.EndExtend.Value.RightHandSide = FormatNumber(values["distance"]);
+                builder.Limits.EndExtend.Value.RightHandSide =
+                    values.ContainsKey("linked_plate") && (bool)values["linked_plate"]
+                    ? "nxp_thickness" : FormatNumber(values["distance"]);
                 builder.BooleanOperation.Type = BooleanOperation.BooleanType.Create;
                 builder.AllowSelfIntersectingSection(true);
                 feature = builder.CommitFeature();

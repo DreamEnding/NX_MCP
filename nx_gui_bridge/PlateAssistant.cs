@@ -15,6 +15,8 @@ namespace NxMcp.GuiBridge
         private readonly TextBox address = new TextBox { MaxLength = 512 };
         private readonly TextBox model = new TextBox { MaxLength = 128 };
         private readonly TextBox key = new TextBox { UseSystemPasswordChar = true, MaxLength = 1024 };
+        private readonly CheckBox stored = new CheckBox { AutoSize = true,
+            Text = UiText.Pick("用 Windows 凭据", "Use Windows credential") };
         private readonly TextBox prompt = new TextBox { Multiline = true, MaxLength = 2000,
             ScrollBars = ScrollBars.Vertical };
         private readonly Label notice = new Label { UseMnemonic = false };
@@ -40,8 +42,8 @@ namespace NxMcp.GuiBridge
             int line = Font.Height + 14;
             fields.Dock = DockStyle.Top;
             fields.ColumnCount = 2;
-            fields.RowCount = 3;
-            fields.Height = 3 * line;
+            fields.RowCount = 4;
+            fields.Height = 4 * line + 10;
             fields.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             string[] captions = { "Base URL", UiText.Pick("模型名称", "Model"), "API Key" };
@@ -54,8 +56,17 @@ namespace NxMcp.GuiBridge
                 inputs[i].Dock = DockStyle.Fill;
                 fields.Controls.Add(inputs[i], 1, i);
             }
-            address.TextChanged += delegate { key.Clear(); ClearDraft(); };
-            model.TextChanged += delegate { ClearDraft(); };
+            var credentials = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoScroll = true, WrapContents = false };
+            var save = new Button { Text = UiText.Pick("保存密钥", "Save key"), AutoSize = true };
+            var forget = new Button { Text = UiText.Pick("删除密钥", "Delete key"), AutoSize = true };
+            credentials.Controls.AddRange(new Control[] { stored, save, forget });
+            fields.Controls.Add(credentials, 0, 3);
+            fields.SetColumnSpan(credentials, 2);
+            save.Click += delegate { ChangeCredential(true); };
+            forget.Click += delegate { ChangeCredential(false); };
+            stored.CheckedChanged += delegate { key.Clear(); key.Enabled = !stored.Checked; ClearDraft(); };
+            address.TextChanged += delegate { stored.Checked = false; key.Clear(); ClearDraft(); };
+            model.TextChanged += delegate { stored.Checked = false; ClearDraft(); };
             key.TextChanged += delegate { ClearDraft(); };
             var buttons = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = line + 14,
                 WrapContents = false, AutoScroll = true };
@@ -97,6 +108,26 @@ namespace NxMcp.GuiBridge
             VisibleChanged += delegate {
                 if (Visible) SetPage(configuring);
             };
+        }
+
+        private void ChangeCredential(bool save)
+        {
+            if (active != null) return;
+            try
+            {
+                string target = ModelCredential.Target(address.Text.Trim(), model.Text.Trim());
+                var action = save ? UiText.Pick("保存或替换 Windows 凭据？", "Save or replace Windows credential?") :
+                    UiText.Pick("删除此 Windows 凭据？", "Delete this Windows credential?");
+                if (MessageBox.Show(this, address.Text.Trim() + "\n" + model.Text.Trim(), action,
+                    MessageBoxButtons.OKCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.OK)
+                    return;
+                if (save) ModelCredential.Save(target, key.Text.Trim());
+                else ModelCredential.Delete(target);
+                stored.Checked = save;
+                key.Clear();
+                ShowNotice(save ? UiText.Pick("密钥已保存。", "Key saved.") : UiText.Pick("密钥已删除。", "Key deleted."));
+            }
+            catch (Exception error) { ShowNotice(error.Message); }
         }
 
         private void SetPage(bool configure)
@@ -176,6 +207,7 @@ namespace NxMcp.GuiBridge
 
         private void SetBusy(bool busy)
         {
+            fields.Enabled = !busy;
             address.ReadOnly = model.ReadOnly = key.ReadOnly = prompt.ReadOnly = busy;
             test.Enabled = fill.Enabled = settings.Enabled = reset.Enabled = !busy;
             UpdateReview();
@@ -218,6 +250,15 @@ namespace NxMcp.GuiBridge
                     "Enter the service URL, model name and plate request."));
                 return;
             }
+            string message = testing ? UiText.Pick("固定测试：100 × 60 × 20 mm 底板", "Fixed test: 100 × 60 × 20 mm plate") :
+                prompt.Text.Trim();
+            if (!testing && draft != null) message += "\n\n" + UiText.Pick("草案 (mm) ", "Draft (mm) ") + Json.Serialize(draft);
+            string preview = address.Text.Trim() + "\n" + model.Text.Trim() + "\n\n" + message +
+                UiText.Pick("\n\n另发送固定提取规则和工具格式。不会发送 CAD 文件或截图。",
+                    "\n\nIncludes extraction rules and tool schema. No CAD files or screenshots.");
+            if (MessageBox.Show(this, preview, UiText.Pick("确认发送", "Confirm request"),
+                MessageBoxButtons.OKCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.OK ||
+                IsDisposed || !Visible) return;
             var process = new Process();
             active = process;
             try
@@ -230,7 +271,8 @@ namespace NxMcp.GuiBridge
                     throw new FileNotFoundException();
                 var data = new Dictionary<string, object> {
                     { "base", address.Text.Trim() }, { "model", model.Text.Trim() },
-                    { "key", key.Text.Trim() }, { "prompt", testing ? "" : prompt.Text.Trim() },
+                    { "key", stored.Checked ? ModelCredential.Read(ModelCredential.Target(address.Text.Trim(), model.Text.Trim())) : key.Text.Trim() },
+                    { "prompt", testing ? "" : prompt.Text.Trim() },
                     { "language", UiText.Pick("zh", "en") },
                     { "test", testing }, { "draft", testing ? null : draft }
                 };

@@ -136,3 +136,43 @@ def test_step_output_must_contain_solid_geometry(tmp_path):
     path.write_text("ISO-10303-21;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n", encoding="utf-8")
     with pytest.raises(RuntimeError, match="no solid geometry"):
         _verify_step_solid(path)
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "error"),
+    [
+        ("dimensions", 12.5000009, None),
+        ("dimensions", 13, "dimensions.z.*12.5.*13"),
+        ("max", 12.500002, "max.z"),
+        ("min", -12.5, "min.z"),
+        ("volume", 2500.002, "volume"),
+        ("volume", float("nan"), "volume"),
+        ("units", "inch", "mm"),
+        ("volume_units", "inch^3", "mm"),
+        ("exact", False, "exact"),
+        ("coordinate_system", "wcs", "absolute"),
+    ],
+)
+def test_block_metrology(field, value, error):
+    from nx_mcp.real_smoke import _verify_block
+
+    box = {
+        "min": dict.fromkeys("xyz", 0),
+        "max": {"x": 20, "y": 10, "z": 12.5},
+        "dimensions": {"x": 20, "y": 10, "z": 12.5},
+        "units": "mm",
+        "exact": True,
+        "coordinate_system": "work_part_absolute",
+    }
+    volume = {"volume": 2500, "units": "mm^3"}
+    if field in ("min", "max", "dimensions"):
+        box[field]["z"] = value
+    elif field in ("volume", "volume_units"):
+        volume["volume" if field == "volume" else "units"] = value
+    else:
+        box[field] = value
+    if error:
+        with pytest.raises(RuntimeError, match=error):
+            _verify_block(box, volume)
+    else:
+        _verify_block(box, volume)

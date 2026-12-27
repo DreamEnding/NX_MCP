@@ -391,8 +391,19 @@ def test_the_bridges_agree_on_every_command(python_bridge, csharp_bridge):
 
 
 def test_both_bridges_implement_the_certified_tools(python_bridge, csharp_bridge):
-    assert set(python_bridge.commands) == CERTIFIED_TOOL_NAMES
-    assert set(csharp_bridge.commands) == CERTIFIED_TOOL_NAMES
+    commands = CERTIFIED_TOOL_NAMES | {
+        "nx_inspect_box",
+        "nx_inspect_volume",
+        "nx_inspect_distance",
+        "nx_add_arc",
+        "nx_through_hole",
+        "nx_finish_edge",
+        "nx_hole_group",
+        "nx_revolve_solid",
+        "nx_combine_solids",
+    }
+    assert set(python_bridge.commands) == commands
+    assert set(csharp_bridge.commands) == commands
 
 
 @pytest.mark.fake_nx

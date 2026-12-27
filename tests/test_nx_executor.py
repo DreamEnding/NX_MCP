@@ -59,6 +59,10 @@ class FakeSketchBuilder:
 
     def Commit(self):
         sketch = FakeSketch(102 + len(self.sketches.values), "SKETCH(2)")
+        x, y = self.Csystem
+        sketch.Orientation.Element = SimpleNamespace(
+            **dict(zip(("Xx", "Xy", "Xz", "Yx", "Yy", "Yz"), x + y, strict=True))
+        )
         self.sketches.values.append(sketch)
         return sketch
 
@@ -70,16 +74,6 @@ class FakeSketches(FakeCollection):
     def CreateSketchInPlaceBuilder2(self, operation):
         self.last_builder = FakeSketchBuilder(self)
         return self.last_builder
-
-
-class FakePlanes:
-    def CreatePlane(self, origin, normal, update_option):
-        self.last_plane = SimpleNamespace(
-            origin=origin,
-            normal=normal,
-            update_option=update_option,
-        )
-        return self.last_plane
 
 
 class FakeCurves:
@@ -185,7 +179,8 @@ class FakePart(FakeObject):
         self.Sketches = FakeSketches(FakeSketch(101, "SKETCH(1)"))
         self.Bodies = FakeCollection(FakeObject(201, "BODY(1)"))
         self.Features = FakeFeatures(self, FakeFeature(301, "EXTRUDE(1)", [self.Bodies.values[0]]))
-        self.Planes = FakePlanes()
+        self.Xforms = SimpleNamespace(CreateXform=lambda origin, x, y, update, scale: (x, y))
+        self.CoordinateSystems = SimpleNamespace(CreateCoordinateSystem=lambda frame, update: frame)
         self.Sections = FakeSections()
         self.ScRuleFactory = FakeRuleFactory()
         self.Directions = FakeDirections()
@@ -528,21 +523,45 @@ def test_step_export_preserves_invalid_destination(tmp_path: Path, name: str):
         ("YZ", (0, 1, 0, 0, 0, 1), (10, 22, 33)),
     ],
 )
-def test_line_uses_sketch_frame(tmp_path: Path, plane, axes, expected):
+def test_line_and_rectangle_use_sketch_frame(tmp_path: Path, plane, axes, expected):
     session = FakeSession()
     executor = NXOpenExecutor(session, FAKE_NXOPEN, "NX test", Workspace(tmp_path))
     created = executor.execute("nx_create_sketch", {"plane": plane})
     sketch = session.Parts.Work.Sketches.values[-1]
     sketch.Origin = SimpleNamespace(X=10, Y=20, Z=30)
-    sketch.Orientation.Element = SimpleNamespace(
-        **dict(zip(("Xx", "Xy", "Xz", "Yx", "Yy", "Yz"), axes, strict=True))
-    )
+    assert session.Parts.Work.Sketches.last_builder.Csystem == (axes[:3], axes[3:])
     executor.execute(
         "nx_sketch_line",
         {"sketch_id": created["object"]["id"], "start": {"x": 0, "y": 0}, "end": {"x": 2, "y": 3}},
     )
     assert sketch.geometry[0].start == (10, 20, 30)
     assert sketch.geometry[0].end == expected
+    executor.execute(
+        "nx_sketch_rectangle",
+        {
+            "sketch_id": created["object"]["id"],
+            "corner1": {"x": 2, "y": 3},
+            "corner2": {"x": 19, "y": 10},
+        },
+    )
+    points = [expected]
+    for x, y in ((19, 3), (19, 10), (2, 10)):
+        points.append(tuple(o + x * axes[i] + y * axes[i + 3] for i, o in enumerate((10, 20, 30))))
+    edges = sketch.geometry[1:]
+    assert [edge.start for edge in edges] == points
+    assert [edge.end for edge in edges] == points[1:] + points[:1]
+
+
+def test_wrong_sketch_plane_is_rolled_back_before_activation(tmp_path):
+    session = FakeSession()
+    part = session.Parts.Work
+    part.CoordinateSystems.CreateCoordinateSystem = lambda frame, update: ((1, 0, 0), (0, 1, 0))
+    executor = NXOpenExecutor(session, FAKE_NXOPEN, "NX test", Workspace(tmp_path))
+    with pytest.raises(NXToolError, match="Unexpected XZ sketch frame") as error:
+        executor.execute("nx_create_sketch", {"plane": "XZ"})
+    assert error.value.code == "NX_OPERATION_FAILED"
+    assert not part.Sketches.values[-1].active
+    assert session.rollback_count == 1 and not session.marks
 
 
 def test_explicit_sketch_workflow_adds_geometry_to_the_referenced_sketch(tmp_path: Path):
@@ -567,11 +586,7 @@ def test_explicit_sketch_workflow_adds_geometry_to_the_referenced_sketch(tmp_pat
 
     sketch = session.Parts.Work.Sketches.values[-1]
     assert created["object"]["name"] == "PROFILE"
-    assert session.Parts.Work.Planes.last_plane.normal == (0.0, 0.0, 1.0)
-    assert (
-        session.Parts.Work.Sketches.last_builder.PlaneReference
-        is session.Parts.Work.Planes.last_plane
-    )
+    assert session.Parts.Work.Sketches.last_builder.Csystem == ((1, 0, 0), (0, 1, 0))
     assert line["object"]["kind"] == "curve"
     assert len(rectangle["objects"]) == 4
     assert len(sketch.geometry) == 5

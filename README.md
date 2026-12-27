@@ -62,6 +62,10 @@ directory**. See [architecture](docs/architecture.md) for the protocol and
 
 ## Quick start
 
+The [Windows setup helper](docs/windows-setup.md) checks NX and Python,
+builds an isolated GUI add-in and writes a client configuration example
+without overwriting existing settings.
+
 ### 1. Install the sidecar
 
 You need **Windows**, a local native **Siemens NX** installation, **Python 3.10+**,
@@ -182,7 +186,16 @@ inputs use the work part's **native units**, reported by `nx_status.units` as
 The 34 legacy tools are hidden and unverified. Their opt-in settings are
 explained in the [0.1 migration guide](docs/migration-0.2.md); the C# bridge does
 not support them. STEP-to-USD conversion is a [separate validation example](docs/usd-validation.md),
-not an MCP tool. MCP measurement APIs remain [proposals](docs/inspection-contract.md).
+not an MCP tool.
+
+With an updated bridge, set `NX_MCP_ENABLE_INSPECTION=1` on the sidecar and
+restart it to try [three read-only measurement tools](docs/inspection-contract.md).
+Use IDs from `nx_list_bodies` for absolute bounds, volume and minimum separation.
+The default tool list stays unchanged.
+
+Set `NX_MCP_ENABLE_MECHANICAL=1` before launching both NX and the sidecar
+to add [eight mechanical tools](docs/mechanical.md). With inspection also
+enabled and legacy tools disabled, the client discovers 27 tools.
 
 ## NX MCP Copilot
 
@@ -209,8 +222,16 @@ The NX model stays unchanged.
 3. Open a blank standalone millimeter part in the workspace with the default
    WCS. Choose **Plate** and enter 120 × 80 × 10 mm. Enable **Corner through holes**
    for four Ø9 mm through holes with a 12 mm center-to-edge distance.
-   Preview the plan and confirm to create and verify the plate. NX leaves
-   the part unsaved.
+   Confirm to extrude the plate, create four independent NX hole features
+   and verify the result. NX leaves the part unsaved.
+
+See [optional mechanical tools](docs/mechanical.md) for selected-face drilling,
+sketch circles, arcs and plain through holes.
+
+Select **Link dimensions** before preview to use a constrained sketch with
+circular profiles and editable plate dimensions. **Expressions** shows model
+dependencies and offers a review copy of a saved standalone part. See
+[linked plates](docs/gui-bridge.md#linked-plate-dimensions).
 
 **Plate chat** sends your current message and draft dimensions to a provider
 you configure. Review all values before confirming. See the [Copilot guide](docs/gui-bridge.md#optional-copilot-panel)
@@ -234,8 +255,11 @@ Use fresh output paths and confirm the intended work part before making changes.
 | 8 | `nx_save_part` | `{}` |
 | 9 | `nx_export_step` | `{"path":"demo/block.stp"}` |
 
-Replace `<id>` with the actual sketch ID from step 3. The example uses XY;
-XZ/YZ line and rectangle coordinate handling currently needs correction.
+Replace `<id>` with the actual sketch ID from step 3. The example uses XY.
+Sketch points use local coordinates. For a new XY, XZ or YZ sketch, local
+`(u, v)` maps to absolute `(u, v, 0)`, `(u, 0, −v)` or `(0, u, v)`
+respectively. [Plane acceptance](docs/real-nx-validation.md#principal-plane-checks)
+checks placement and forward extrusion.
 Object lists verify model structure, not exact dimensional measurements.
 The [NX modeling skill](skills/nx-modeling/SKILL.md) describes unit handling,
 part ownership, verification and recovery for agents.
@@ -248,8 +272,9 @@ part ownership, verification and recovery for agents.
 - **Save and close:** operate on the work part, not its whole assembly tree.
   An incomplete save returns an error, preserves undo history and prevents
   save-before-close from discarding the part.
-- **Object IDs:** are session references, not permanent asset IDs. Query fresh
-  IDs after undo, failed-mutation rollback or closing/reopening a part.
+- **Object IDs** refer to live objects in the current work part. Query fresh
+  IDs after switching parts, undo, failed-mutation rollback or reopening a part.
+  A reopened part gets a new `part_id` even when NX recycles its native tag.
 - **Recovery:** never automatically replay a mutation whose
   `details.execution_state` is `unknown`. Inspect the model first. A rollback
   failure blocks writes until explicit recovery; see the [recovery contract](docs/architecture.md#object-and-operation-lifecycle).
@@ -266,7 +291,8 @@ Default availability, automated tests and real-NX acceptance are separate claims
 | Default modeling workflow | Development-tree NX2506 batch acceptance; clean release-candidate matrix pending |
 | Interactive GUI bridge | Historical NX2206 acceptance; matching current-candidate acceptance pending |
 | Optional Copilot panel | Development checks on NX 2506.4021 with a simulated model service. Live provider quality and release acceptance remain unverified. |
-| Native units | Metric/inch save/reopen verified on development-tree Python/NX2506; GUI runtime validation pending |
+| Native units | Both development bridges verified metric and inch inspection after save and reopen on NX 2506.4021 |
+| Mechanical preview | Both bridges passed 11 scenarios on NX 2506.4021. See [limits and results](docs/mechanical.md). |
 | Failure and recovery paths | Local fault-injection tests; no blanket real-NX acceptance of every error branch |
 | Legacy tools and USD conversion | Outside the default tool surface; separate validation requirements |
 
@@ -304,7 +330,9 @@ adding tools or collecting release evidence.
 | [0.1 → 0.2 migration](docs/migration-0.2.md) | Tool and parameter changes |
 | [MCP SDK v2 migration](docs/migration-mcp-sdk-2.md) | Official Python SDK dependencies and client compatibility |
 | [STEP → USD validation](docs/usd-validation.md) | Independent conversion and geometry checks |
-| [Inspection contract](docs/inspection-contract.md) | Implemented units and proposed measurement APIs |
+| [Inspection contract](docs/inspection-contract.md) | Native units, absolute bounds, volume, distance and tolerances |
+| [Mechanical tools](docs/mechanical.md) | Optional tools, supported geometry and real-NX scenarios |
+| [Development roadmap](Roadmap.md) | Milestones, validation evidence and release requirements |
 
 [Changelog](CHANGELOG.md) · [Release checklist](RELEASE.md) · [Security policy](SECURITY.md) · [MIT license](LICENSE)
 

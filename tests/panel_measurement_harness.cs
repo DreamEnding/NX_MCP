@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using NxMcp.GuiBridge;
 using NXOpen;
 
@@ -9,6 +10,11 @@ namespace NXOpen
     public class Part : BasePart
     {
         public Tag Tag = Tag.Part;
+        public bool IsModified = true, Aligned = true;
+        public Body[] Curves = new Body[0];
+        public Body[] Features = new Body[0];
+        public Body[] Sketches = new Body[0];
+        public Body[] Expressions = new Body[0];
         public Units PartUnits;
         public Body[] Bodies = new Body[0];
         public Part WCS { get { return this; } }
@@ -27,6 +33,13 @@ namespace NXOpen
     public struct Point3d {}
     public class Session
     {
+        public enum UndoMarkId { Plate, Other }
+        public UndoMarkId NewestVisibleUndoMark;
+        public bool Undone;
+        public bool DoesUndoMarkExist(UndoMarkId mark, string name) { return true; }
+        public Part Work;
+        public void UndoToMark(UndoMarkId mark, string name) { Undone = true; Work.Bodies = new Body[0]; }
+        public void DeleteUndoMark(UndoMarkId mark, string name) {}
         public static Session GetSession() { return new Session(); }
         public Session Measurement { get { return this; } }
         public double GetMinimumDistance(Body a, Body b, out Point3d p, out Point3d q, out double acc)
@@ -38,6 +51,7 @@ namespace NXOpen
     public class Body : IBody
     {
         public Tag Tag;
+        public string Equation;
         public bool IsSolidBody = true;
         public bool IsOccurrence;
         public Part OwningPart = new Part();
@@ -58,7 +72,29 @@ namespace NXOpen.UF
         public void AskBoundingBoxExact(Tag body, Tag csys, double[] min, double[,] axes, double[] size)
         {
             if (csys != Tag.Wcs) throw new Exception("wrong frame");
+            min[0] = -10; min[1] = -5;
             size[0] = 20; size[1] = 10; size[2] = 12.5;
+        }
+    }
+}
+
+namespace NxMcp.GuiBridge
+{
+    partial class Executor
+    {
+        internal Session session = new Session();
+        private Executor objects { get { return this; } }
+        private void InvalidatePart(string id) {}
+        private static Exception Invalid(string message) { return new InvalidOperationException(message); }
+        private static bool DefaultFrame(Part work) { return work.Aligned; }
+        private static void VerifyHoles(Body body, PlatePlan plan) { throw Invalid("moved hole"); }
+
+        internal System.Collections.Generic.HashSet<string> unsafeParts = new System.Collections.Generic.HashSet<string>();
+        internal Executor(Part work, PlatePlan plan)
+        {
+            session.Work = work;
+            plateTask = new PlateTask { Before = new PlateState(work), After = new PlateState(work),
+                Mark = Session.UndoMarkId.Plate, Plan = plan, Body = work.Bodies[0].Tag };
         }
     }
 }
@@ -83,9 +119,44 @@ class MeasurementTests
         if (value == 12.5 && target == "13" && delta != "-0.5") throw new Exception(delta);
     }
 
+    static void CheckUndo(string scenario, bool allowed)
+    {
+        var work = new Part { Bodies = new[] { new Body { Tag = Tag.Other } } };
+        work.Features = new[] { new Body { Tag = Tag.Wcs } };
+        work.Curves = new[] { new Body { Tag = Tag.Wcs } };
+        var plan = PlatePlan.Parse("20", "10", "12.5");
+        if (scenario == "moved hole") plan = PlatePlan.Parse("20", "10", "12.5", "2", "3");
+        var executor = new Executor(work, plan);
+        if (scenario == "recycled part")
+        {
+            work = new Part { Tag = work.Tag, Features = work.Features, Curves = work.Curves, Bodies = work.Bodies };
+            executor.session.Work = work;
+        }
+        if (scenario == "curve") work.Curves = new[] { work.Curves[0], new Body() };
+        if (scenario == "replace") work.Curves = new[] { new Body { Tag = Tag.Other } };
+        if (scenario == "feature") work.Features[0].Tag = Tag.Other;
+        if (scenario == "expression") work.Expressions = new[] { new Body { Equation = "a=1" } };
+        if (scenario == "WCS") work.Aligned = false;
+        if (scenario == "saved") work.IsModified = false;
+        if (scenario == "edit") executor.session.NewestVisibleUndoMark = Session.UndoMarkId.Other;
+        Part.Volume = scenario == "volume" ? 2499 : plan.Volume;
+        try { executor.Undo(work, plan); }
+        catch (InvalidOperationException) { if (allowed) throw; }
+        finally { Part.Volume = 2500; }
+        if (executor.session.Undone != allowed)
+        {
+            Console.Error.WriteLine("Unexpected undo result: " + scenario);
+            Environment.Exit(1);
+        }
+    }
+
     static void Main()
     {
         System.Threading.Thread.CurrentThread.CurrentCulture = System.Globalization.CultureInfo.InvariantCulture;
+        CheckUndo("original", true);
+        CheckUndo("recycled part", false);
+        foreach (string change in new[] { "saved", "edit", "volume", "moved hole", "WCS", "curve", "replace", "feature", "expression" })
+            CheckUndo(change, false);
         foreach (string bad in new[] { "", "0", "-1", "NaN", "Infinity", "1,000", "20mm", "1e999" })
         {
             if (PlatePlan.Parse(bad, "60", "20") != null ||

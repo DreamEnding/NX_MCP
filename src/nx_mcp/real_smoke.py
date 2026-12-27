@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import math
 import os
 import sys
 from pathlib import Path
@@ -50,6 +51,21 @@ def _verify_step_solid(path: Path) -> None:
         raise RuntimeError(f"STEP export contains no solid geometry: {path.name}")
 
 
+def _verify_block(box: dict[str, Any], volume: dict[str, Any]) -> None:
+    if box["units"] != "mm" or volume["units"] != "mm^3":
+        raise RuntimeError("Block measurements require mm and mm^3")
+    if box["coordinate_system"] != "work_part_absolute" or box["exact"] is not True:
+        raise RuntimeError("Block requires exact work_part_absolute bounds")
+    for field in ("dimensions", "min", "max"):
+        for axis, size in zip("xyz", (20, 10, 12.5), strict=True):
+            target = 0 if field == "min" else size
+            actual = box[field][axis]
+            if not math.isclose(actual, target, rel_tol=0, abs_tol=1e-6):
+                raise RuntimeError(f"{field}.{axis}: expected {target} mm, got {actual} mm")
+    if not math.isclose(volume["volume"], 2500, rel_tol=0, abs_tol=1e-3):
+        raise RuntimeError(f"volume: expected 2500 mm^3, got {volume['volume']} mm^3")
+
+
 async def run_iteration(
     client: Client,
     workspace: Path,
@@ -67,6 +83,7 @@ async def run_iteration(
     if status.get("active_part") is not None:
         raise RuntimeError("Acceptance requires no existing work part")
     owned_part_id = None
+    measurements = {}
     try:
         created = await _call(client, "nx_create_part", {"path": part_path, "units": "mm"})
         owned_part_id = created["part"]["part_id"]
@@ -92,6 +109,14 @@ async def run_iteration(
             {"sketch_id": sketch_id, "distance": 12.5, "reverse": False},
         )
         after = await _call(client, "nx_list_bodies", {})
+        if os.environ.get("NX_MCP_ENABLE_INSPECTION") == "1":
+            body_id = extruded["body"]["id"]
+            if before["objects"] or [body["id"] for body in after["objects"]] != [body_id]:
+                raise RuntimeError("Expected exactly one body matching the extrude")
+            box = await _call(client, "nx_get_bounding_box", {"body_id": body_id})
+            volume = await _call(client, "nx_measure_volume", {"body_id": body_id})
+            _verify_block(box, volume)
+            measurements = {"bounding_box": box, "volume": volume}
         features = await _call(client, "nx_list_features", {})
         if not any(value["id"] == extruded["feature"]["id"] for value in features["objects"]):
             raise RuntimeError("Created extrude is absent from the feature list")
@@ -151,6 +176,7 @@ async def run_iteration(
         "bridge_implementation": status["bridge_implementation"],
         "feature_id": extruded["feature"]["id"],
         "body_id": extruded["body"]["id"],
+        **measurements,
     }
 
 

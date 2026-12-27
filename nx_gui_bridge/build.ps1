@@ -42,7 +42,10 @@ if ($Copilot) {
     $arguments += (Join-Path $PSScriptRoot 'TargetCheck.cs')
     $arguments += (Join-Path $PSScriptRoot 'PlatePlan.cs')
     $arguments += (Join-Path $PSScriptRoot 'PlateWorkflow.cs')
+    $arguments += (Join-Path $PSScriptRoot 'SelectedFace.cs')
+    $arguments += (Join-Path $PSScriptRoot 'LinkedPlate.cs')
     $arguments += (Join-Path $PSScriptRoot 'PlateAssistant.cs')
+    $arguments += (Join-Path $PSScriptRoot 'ModelCredential.cs')
     $arguments += (Join-Path $PSScriptRoot 'CallHistory.cs')
 }
 

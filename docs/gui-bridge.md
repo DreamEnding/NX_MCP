@@ -2,8 +2,9 @@
 
 `nx_gui_bridge/` contains an NX Open .NET add-in that serves bridge protocol v1
 from an interactive NX session. NX stays usable and the model updates on screen
-while MCP tools run. The Python sidecar, the 16 MCP tools, the descriptor file,
-the JSON-RPC envelope and the error codes are unchanged.
+while MCP tools run. The 16 default MCP tools, descriptor file and JSON-RPC
+envelope remain unchanged. Both DLL builds support the three
+[opt-in measurement tools](inspection-contract.md) independently of the panel.
 
 ## Why a C# add-in
 
@@ -25,7 +26,8 @@ is the case [architecture](architecture.md) reserves for a minimal C# plugin.
   `UF_UI_LOCK_SET`, and the lock is released after the call.
 - While a dialog or command owns NX, the call retries every 250 ms. After 60 s
   it fails with `NX_MAIN_THREAD_UNAVAILABLE` (`not_started`, retryable).
-- The executor is a C# port of `NXOpenExecutor` for the 16 certified commands:
+- The executor implements 16 certified commands, three inspection queries
+  and the [opt-in mechanical commands](mechanical.md):
   - undo marks, rollback, and stale or wrong-kind IDs;
   - workspace confinement on both sides of the process boundary;
   - the STEP export settings (`InputFile`, layers `1-256`, solids and surfaces),
@@ -108,14 +110,57 @@ to the work part only after confirmation. It adds no remote MCP commands.
    This action is separate from the remote `nx_undo` history. Use it before
    other edits. Changing parts, modifying the model through the bridge or
    exporting STEP via MCP resets the panel's undo action. The workflow also
-   checks the part's modified state, body
-   identity, feature count and latest visible NX undo mark. If the action is
-   unavailable or refused, inspect the NX history before proceeding.
+   checks the part's modified state, body identity, feature and curve tags,
+   expression identities and equations, and latest visible NX undo mark.
+   The three inspection queries preserve the panel's undo context.
+   Adding, deleting or replacing a curve
+   blocks undo even without a new visible mark. Before undo it requires the
+   default WCS and rechecks position, dimensions, volume and any planned holes
+   against the confirmed plan. Edits that preserve these checks and the undo
+   mark can go undetected.
+   After undo, the executor checks the original features, curves, expressions,
+   body and sketch counts. An unverifiable undo blocks further writes.
+   If undo is refused, inspect the NX history before proceeding.
 
 For a 100 × 60 × 20 mm test, expect a minimum corner of (−50, −30, 0) mm,
 volume 120000 mm³ and one solid. After undo, compare the body, feature and
 sketch counts with the original part. A blank template may contain datum
-features. The dimensions are creation inputs, not linked NX Expressions.
+features. By default the dimensions are creation inputs.
+
+### Linked plate dimensions
+
+Choose **Link dimensions** before preview on NX 2506. The sketch uses
+driving dimensions with a centered rectangular outline and optional circular
+inner profiles. Choose the default mode instead when separate native Hole
+features are needed. The linked workflow checks the solver status and requires
+zero remaining degrees of freedom. A build without the sketch origin API
+cannot create this variant.
+
+**Edit plate dimensions** applies only to the current verified, unsaved
+linked plate. Only `nxp_length`, `nxp_width`, `nxp_thickness`, and, for
+a drilled plate, `nxp_diameter` and `nxp_margin` can change. Review the
+old and new values in mm. Hole mode cannot change during an edit. The
+operation updates NX, recalculates constraints and checks the solid and
+hole walls. A failed resize rolls back and rechecks the previous model.
+**Undo plate** removes the entire plate including its edits. A changed
+expression, a different active part or a saved model invalidates the action.
+
+**Expressions** in the call history view shows a read-only snapshot of
+features, direct parents, equations, numeric units and using features.
+For the current plate it also lists the features added since the blank
+baseline and the approved dimensions and measurements at creation and
+after each verified resize. This session record is shown only while the
+captured part instance, feature and curve identities and equations match.
+It does not restore a previous session or re-enable an expired undo action.
+Confirmation rechecks the preview snapshot before creating any geometry.
+If a user adds an expression between preview and confirmation, review the
+plan again. A new part with recycled NX tags cannot reuse the previous preview.
+
+**Copy saved version for review** writes a new sibling `.prt` inside the
+workspace after confirmation. It refuses assemblies, pending edits and
+existing destinations. Open the copy separately to review it. The original
+is never replaced. Copies remain until manually removed and survive NX Undo.
+Use this for standalone parts only. External references are not packaged.
 
 ### Add four corner through holes
 
@@ -126,11 +171,45 @@ from touching or overlapping each other or the outer profile.
 
 For a 120 × 80 × 10 mm plate with Ø9 mm holes and 12 mm margin, the four
 centers are (±48, ±28) mm and the expected volume is 96000 − 810π mm³.
-The workflow adds four circular inner contours to the plate sketch and
-extrudes the profile once. It checks the cylindrical walls, axes, radii,
+The workflow extrudes the rectangular sketch and creates four independent
+NX `SIMPLE HOLE` features. Each uses the current top and bottom faces.
+It checks the cylindrical walls, axes, radii,
 positions, through depth, overall bounds and volume before keeping the plate.
-The sketch and extrusion share one undo mark. There are no separate NX Hole
-or Pattern features. Threaded, counterbored and blind holes are unsupported.
+The sketch, extrusion and holes share one undo mark. Pattern features,
+threaded, counterbored and blind holes are unsupported.
+
+### Drill a selected top face
+
+Set `NX_MCP_ENABLE_MECHANICAL=1` before starting NX with the Copilot DLL.
+Select one horizontal top face on a standalone rectangular mm plate with
+default WCS. Choose **Drill top** and check the part, normal and bounds.
+Supply absolute X, Y and diameter in mm. Confirmation rechecks selection,
+face identities, geometry and expressions. The panel refuses pending remote
+undo steps. Use NX Undo for this individual edit. The separate plate undo
+action expires. See [mechanical tools](mechanical.md) for MCP and validation.
+
+### Check plate undo in batch NX
+
+Run from the repository root in a fresh PowerShell 7 session with NX closed.
+The journal calls the Copilot DLL's executor on six disposable drilled plates
+and a separate linked plate.
+It checks normal undo, save, a marked edit, an unmarked curve addition, a
+curve addition after save and a new expression. Only the first case should undo the plate. This
+exercises NXOpen directly. The linked case changes length from 120 to 160 mm,
+checks the four centers at (±68, ±28), edits thickness manually to 11 mm and
+requires the previous proposal to fail. It checks unsaved and conflicting copy
+requests and opens a saved review copy to verify the 160 × 80 × 11 mm model.
+See [GUI acceptance](mechanical.md) for separate interactive checks.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$env:NX_MCP_WORKSPACE = Join-Path $env:TEMP "nx-plate-$([guid]::NewGuid())"
+./nx_gui_bridge/build.ps1 -NxRoot $env:UGII_BASE_DIR -Copilot -OutputDirectory $env:NX_MCP_WORKSPACE
+& "$env:UGII_BASE_DIR/NXBIN/run_journal.exe" (Resolve-Path tests/plate_undo_journal.vb).Path
+$results = Get-Content "$env:NX_MCP_WORKSPACE/result.txt"
+$results
+if ($results[-1] -ne 'PASS') { throw 'Plate undo acceptance failed' }
+```
 
 ### Draft a plate over several turns
 
@@ -167,8 +246,18 @@ Changing the model settings resets the draft. Avoid confidential design
 text unless the selected provider is approved for it.
 
 The worker runs outside NX and receives one request via standard input.
-The panel does not persist credentials. Changing the base URL clears the
-key. Closing the panel discards settings. **Stop** cancels local processing
+Each send shows the destination, model and message or fixed test description
+plus any draft dimensions. Cancel to revise the request. Use **New chat**
+to remove the local transcript and draft before entering a new request.
+
+Keys are session-only by default. **Save key** explicitly stores or replaces a
+Windows Credential Manager generic credential for the current account, keyed
+by the exact trimmed service URL and model. Select **Use Windows credential**
+to read it for a confirmed request. **Delete key** removes only that entry.
+Changing the URL clears the typed key and deselects stored credentials.
+Closing the panel discards in-memory settings. Saved credentials survive
+closing or uninstalling the add-in. Delete them first if no longer required.
+**Stop** cancels local processing
 and ignores late results. It cannot recall a request already sent. Switching
 work parts clears the dimensions and cancels an outstanding proposal.
 After a failed request, return via **Manual entry** to use the manual form.
@@ -176,8 +265,9 @@ After a failed request, return via **Manual entry** to use the manual form.
 ### Measure geometry in the window
 
 Click **Measure** to read the current selection while NX is idle. The panel
-uses NXOpen directly on the UI thread. This optional display does not
-register any MCP tools or change the certified inspection contract.
+uses NXOpen directly on the UI thread. It reports WCS extents. For absolute
+coordinates, enable `NX_MCP_ENABLE_INSPECTION=1` on the sidecar and call
+`nx_get_bounding_box` with a body ID from `nx_list_bodies`.
 
 | Selection | Panel result |
 | --- | --- |
@@ -389,9 +479,34 @@ also waits 300 ms before sending the response, to widen the window:
 | A state directory the add-in had to create | `icacls` reported one rule, for the current account, with nothing inherited; `bridge.json` the same, and the log inherits it |
 | Descriptor with a port outside 1..65535 | logged as stale and ignored; the bridge started and rewrote it |
 
-Not yet exercised:
+Not exercised in that September review:
 
 - the Ctrl+U start/stop toggle, which is the interactive way to ask for a stop
   during a call;
 - running alongside other in-process NX plugins;
 - NX 2506.
+
+## December 2026 development checks
+
+The call list uses a generated session ID and a per-session request number
+in row tooltips. These are local identifiers. Incoming request IDs, tokens
+and arguments are not displayed. On dispatcher replacement, the panel clears
+the previous history rows, selection, cached counts and plate context before
+reading the new work part.
+
+On NX 2506.4021, the [mechanical suite](mechanical.md) now covers the GUI
+transport. The dedicated panel driver queued a status request while a modal
+panel command held the dispatcher. It completed once after the dialog closed.
+Reopening the window twice retained one row. The driver also checked refusal
+after a manual expression change between preview and confirmation, selected
+face changes, linked task history, resizing and undo to the initial feature
+count. See `build/gui-panel-60a62e79-70cd-42f8-89d5-405620de4594/gui-check.txt`.
+This dialog test uses the production dispatcher from a background task.
+It does not simulate mouse interaction with a native NX command.
+Batch evidence in `build/plate-frames-20261227-191411/result.txt` includes zero sketch
+degrees of freedom, resized centers, stale edit rejection and independent
+reopening of a review copy. These were development runs at dirty base
+`618da9b`. The panel remains a floating WinForms window. The local NXOpenUI
+reference lists resource bar side preferences, which do not establish a
+supported way to host an arbitrary docked panel. WebView2Loader presence
+alone does not demonstrate docking or an installed compatible runtime.
