@@ -1,5 +1,29 @@
 # Real NX validation gate
 
+## NX 2506.4021 regression on 2026-12-28
+
+Both bridges ran from clean checkouts of `b3c0b74` on Windows 11.
+NX used embedded Python 3.12.9 and the sidecar used Python 3.12.7.
+
+| Check | Python batch | C# GUI |
+| --- | ---: | ---: |
+| Combined suite, including 20 block iterations per bridge | 25/25 | 25/25 |
+| Separate opt-in grid and ring arrays | 2/2 | 2/2 |
+| Reconnect across two NX processes | 1/1 | 1/1 |
+
+Each bridge's first STEP passed two independent OCP checks and two USD
+conversions. OCP measured one 20 × 10 × 12.5 mm solid with volume 2,500 mm³.
+The plate undo journal and automated Copilot panel checks also passed.
+
+The [associative array](mechanical.md#experimental-associative-arrays)
+tests checked that both returned IDs appeared in the rebuilt feature tree.
+A separate Python NXOpen journal changed the seed diameter from 9 to 8 mm
+in each layout. All four holes followed the edit and retained their centers.
+Keep this experimental mode off for the combined suite.
+
+These results cover NX 2506.4021 only. The release gate still requires
+a reviewed candidate with matching NX2206 GUI evidence.
+
 ## Development validation on NX 2506.4021 (2026-12-27)
 
 The [combined regression](m2-status.md) and [process restart tests](m1-status.md)
