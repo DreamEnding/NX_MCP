@@ -1393,9 +1393,9 @@ namespace NxMcp.GuiBridge
             foreach (var face in body.GetFaces())
                 if (face.SolidFaceType != Face.FaceType.Planar) throw Invalid("Pattern requires a plain plate");
             double before = (double)InspectVolume(values)["volume"];
-            var hole = ThroughHole(Result("body_id", values["body_id"], "center", points[0], "diameter", d));
-            var seed = (Dictionary<string, object>)hole["object"];
-            var feature = (Feature)objects.Resolve((string)seed["id"], "feature", PartId(part));
+            var previous = new HashSet<Tag>();
+            foreach (Feature existing in part.Features) previous.Add(existing.Tag);
+            var feature = DrillHole(part, body, Result("body_id", values["body_id"], "center", points[0], "diameter", d));
             Tag tag = PatternLayout(points, d, (string)values["pattern"], feature.Tag);
             double removed = before - (double)InspectVolume(values)["volume"];
             double target = points.Count * Math.PI * d * d * ((double)high["z"] - (double)low["z"]) / 4;
@@ -1417,16 +1417,33 @@ namespace NxMcp.GuiBridge
                             Math.Pow(p[1] - Coordinate(points[i], "y"), 2) <= 1e-12) found.Add(i);
             }
             if (found.Count != points.Count) throw Invalid("Pattern hole verification failed");
-            foreach (Feature array in part.Features)
-                if (array.Tag == tag)
-                    return Result("objects", new List<object> { seed, Reference(array, "feature", part, "Hole pattern") });
-            throw Invalid("Native pattern not found");
+            // NX replaces the seed when it builds the instance set.
+            Feature seed = null, array = null;
+            foreach (Feature current in part.Features)
+            {
+                if (previous.Contains(current.Tag)) continue;
+                if (current.Tag == tag) array = current;
+                else if (current.FeatureType == "SIMPLE HOLE")
+                {
+                    if (seed != null) throw Invalid("Ambiguous pattern seed");
+                    seed = current;
+                }
+            }
+            if (seed == null || array == null) throw Invalid("Missing rebuilt seed or pattern");
+            return Result("objects", new List<object> {
+                Reference(seed, "feature", part, "Through hole"),
+                Reference(array, "feature", part, "Hole pattern") });
         }
 
         private Dictionary<string, object> ThroughHole(Dictionary<string, object> values)
         {
             Part part = WorkPart(true);
-            Body body = MechanicalBody(part, values);
+            Feature feature = DrillHole(part, MechanicalBody(part, values), values);
+            return Result("object", Reference(feature, "feature", part, "Through hole"));
+        }
+
+        private Feature DrillHole(Part part, Body body, Dictionary<string, object> values)
+        {
             double x = Coordinate(values["center"], "x"), y = Coordinate(values["center"], "y");
             double d = Number(values["diameter"]);
             var box = InspectBox(values);
@@ -1488,7 +1505,7 @@ namespace NxMcp.GuiBridge
                     if (type == 16 && Math.Abs(axis[2]) > 1 - 1e-8 && Math.Abs(2 * radius - d) <= 1e-6 &&
                         Math.Abs(point[0] - x) <= 1e-6 && Math.Abs(point[1] - y) <= 1e-6 &&
                         Math.Abs(bounds[2] - z0) <= 1e-6 && Math.Abs(bounds[5] - z1) <= 1e-6)
-                        return Result("object", Reference(feature, "feature", part, "Through hole"));
+                        return feature;
                 }
             }
             throw Invalid("Hole axis, position, diameter or depth check failed");

@@ -363,7 +363,11 @@ async def test_mechanical_solid(profile, record_testsuite_property):
                             associative=associative,
                         ),
                     )
-                assert len({h["id"] for h in holes["objects"]}) == (2 if associative else 4)
+                ids = {h["id"] for h in holes["objects"]}
+                assert len(ids) == (2 if associative else 4)
+                if associative:
+                    live = (await _call(client, "nx_list_features", {}))["objects"]
+                    assert ids <= {f["id"] for f in live}
                 expected -= 810 * math.pi
             if profile in ("fillet", "chamfer"):
                 for corner, size in [({"x": 60, "y": 40}, 81), ({"x": 60, "y": 0}, 5)]:
@@ -414,15 +418,23 @@ async def test_mechanical_solid(profile, record_testsuite_property):
 
 
 @pytest.mark.fake_nx
-@pytest.mark.parametrize("failure", [None, "volume", "position", "boundary", "missing_api"])
+@pytest.mark.parametrize(
+    "failure", [None, "volume", "position", "boundary", "missing_api", "ambiguous", "no_seed"]
+)
 def test_native_pattern_checks_measured_result(tmp_path, monkeypatch, failure):
     executor = NXOpenExecutor(FakeSession(), FAKE_NXOPEN, "test", Workspace(tmp_path))
     positions = [{"x": 0, "y": 0}, {"x": 10, "y": 0}]
     created = []
-    part = SimpleNamespace(Features=[SimpleNamespace(Tag=42)])
+    part = SimpleNamespace(Features=[SimpleNamespace(Tag=40, FeatureType="SIMPLE HOLE")])
+    rebuilt = SimpleNamespace(Tag=43, FeatureType="SIMPLE HOLE")
 
     def create(*args):
         created.append(args)
+        part.Features.append(SimpleNamespace(Tag=42, FeatureType="LINEAR_ISET"))
+        if failure != "no_seed":
+            part.Features.append(rebuilt)
+        if failure == "ambiguous":
+            part.Features.append(SimpleNamespace(Tag=44, FeatureType="SIMPLE HOLE"))
         return 42
 
     def face(tag):
@@ -440,10 +452,8 @@ def test_native_pattern_checks_measured_result(tmp_path, monkeypatch, failure):
     monkeypatch.setitem(sys.modules, "NXOpen.UF", SimpleNamespace(UFSession=uf))
     body = SimpleNamespace(GetFaces=lambda: [SimpleNamespace(Tag=1), SimpleNamespace(Tag=2)])
     monkeypatch.setattr(executor, "_mechanical_body", lambda _: (part, body))
-    monkeypatch.setattr(executor, "_part_id", lambda _: "part")
-    monkeypatch.setattr(executor.objects, "resolve", lambda *a, **k: SimpleNamespace(Tag=41))
-    monkeypatch.setattr(executor, "_reference", lambda *a: {"id": "array"})
-    monkeypatch.setattr(executor, "_through_hole", lambda *a: {"object": {"id": "seed"}})
+    monkeypatch.setattr(executor, "_drill_hole", lambda *a: SimpleNamespace(Tag=41))
+    monkeypatch.setattr(executor, "_reference", lambda f, *a: {"id": str(f.Tag)})
     box = {
         "min": {"x": -10, "y": -5, "z": 0},
         "max": {"x": 12 if failure == "boundary" else 20, "y": 5, "z": 10},
@@ -456,7 +466,7 @@ def test_native_pattern_checks_measured_result(tmp_path, monkeypatch, failure):
             executor._hole_group("body", positions, 4, "grid")
     else:
         assert executor._hole_group("body", positions, 4, "grid") == {
-            "objects": [{"id": "seed"}, {"id": "array"}]
+            "objects": [{"id": "43"}, {"id": "42"}]
         }
     assert len(created) == (0 if failure in ("boundary", "missing_api") else 1)
 

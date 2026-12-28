@@ -531,12 +531,15 @@ class NXOpenExecutor:
         if any(modl.AskFaceData(f.Tag)[0] != 22 for f in body.GetFaces()):
             raise NXToolError("NX_INVALID_ARGUMENT", "Pattern requires a plain plate")
         before = self._inspect_volume(body_id)["volume"]
-        seed = self._through_hole(body_id, centers[0], diameter)["object"]
-        feature = self.objects.resolve(
-            seed["id"], expected_kind="feature", part_id=self._part_id(part)
-        )
+        previous = {f.Tag for f in part.Features}
+        feature = self._drill_hole(part, body, body_id, centers[0], diameter)
         tag = create(0, *params, [feature.Tag])
-        array = next((f for f in part.Features if f.Tag == tag), None)
+        # NX replaces the seed when it builds the instance set. Only register live features.
+        added = [f for f in part.Features if f.Tag not in previous]
+        seeds = [f for f in added if f.FeatureType == "SIMPLE HOLE" and f.Tag != tag]
+        if len(seeds) != 1:
+            raise NXToolError("NX_INVALID_ARGUMENT", "Expected one rebuilt pattern seed")
+        array = next((f for f in added if f.Tag == tag), None)
         removed = before - self._inspect_volume(body_id)["volume"]
         target = len(centers) * math.pi * (diameter / 2) ** 2 * (high["z"] - low["z"])
         if array is None or not math.isclose(removed, target, abs_tol=1e-3, rel_tol=0):
@@ -557,12 +560,17 @@ class NXOpenExecutor:
                         found.add(i)
         if len(found) != len(centers):
             raise NXToolError("NX_INVALID_ARGUMENT", "Pattern hole verification failed")
+        seed = self._reference(seeds[0], "feature", part, "Through hole")
         return {"objects": [seed, self._reference(array, "feature", part, "Hole pattern")]}
 
     def _through_hole(
         self, body_id: str, center: dict[str, Any], diameter: float
     ) -> dict[str, Any]:
         part, body = self._mechanical_body(body_id)
+        feature = self._drill_hole(part, body, body_id, center, diameter)
+        return {"object": self._reference(feature, "feature", part, "Through hole")}
+
+    def _drill_hole(self, part, body, body_id, center, diameter):
         x, y = float(center["x"]), float(center["y"])
         radius = diameter / 2
         box = self._inspect_box(body_id)
@@ -627,7 +635,7 @@ class NXOpenExecutor:
                     and abs(bounds[2] - z0) <= 1e-6
                     and abs(bounds[5] - z1) <= 1e-6
                 ):
-                    return {"object": self._reference(feature, "feature", part, "Through hole")}
+                    return feature
         raise NXToolError(
             "NX_INVALID_ARGUMENT", "Hole axis, position, diameter or depth check failed"
         )
