@@ -245,6 +245,10 @@ class MeasurementTests
         Compare(12.5, "13", "0.5", false, "Pass");
         Compare(12.5, "13", "0.49", false, "Fail");
         Compare(1, "", "", false, "Skipped");
+        if (PanelMeasurement.Verdict(4, 4, 0) != "Pass" ||
+            PanelMeasurement.Verdict(4, 3, 0) != "Unverified" ||
+            PanelMeasurement.Verdict(4, 0, 1) != "Mismatch" ||
+            PanelMeasurement.Verdict(0, 0, 0) != "Unverified") throw new Exception("verdict");
         Compare(1, "", "1", false, "Invalid");
         part.PartUnits = BasePart.Units.Millimeters;
         Check("Minimum distance 0 mm", a, b);

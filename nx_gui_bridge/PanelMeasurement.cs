@@ -12,6 +12,12 @@ namespace NxMcp.GuiBridge
         internal static string Fail { get { return UiText.Pick("超差", "Fail"); } }
         internal static string Skipped { get { return UiText.Pick("未核对", "Skipped"); } }
 
+        internal static string Verdict(int total, int passed, int failed)
+        {
+            if (failed > 0) return UiText.Pick("不符合", "Mismatch");
+            return total > 0 && passed == total ? Pass : UiText.Pick("未验证", "Unverified");
+        }
+
         private static bool Valid(double value)
         {
             return value >= 0 && !double.IsInfinity(value);

@@ -4,6 +4,7 @@ import math
 import os
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from mcp.client import Client
@@ -134,11 +135,13 @@ def test_invalid_pattern_has_no_side_effects(tmp_path, monkeypatch, centers):
 @pytest.mark.asyncio
 async def test_hole_layouts(monkeypatch):
     calls = []
+    patterns = []
 
     class Bridge:
         async def call(self, method, args):
             assert method == "nx_hole_group"
             calls.append(args["centers"])
+            patterns.append(args.get("pattern"))
             return {"objects": []}
 
     monkeypatch.setenv("NX_MCP_ENABLE_MECHANICAL", "1")
@@ -165,6 +168,13 @@ async def test_hole_layouts(monkeypatch):
         assert not calls
         await _call(client, "nx_grid_holes", grid)
         await _call(client, "nx_ring_holes", ring)
+        assert patterns == [None, None]
+        monkeypatch.delenv("NX_MCP_ENABLE_PATTERNS", raising=False)
+        assert (await client.call_tool("nx_grid_holes", grid | {"associative": True})).is_error
+        monkeypatch.setenv("NX_MCP_ENABLE_PATTERNS", "1")
+        await _call(client, "nx_grid_holes", grid | {"associative": True})
+        await _call(client, "nx_ring_holes", ring | {"associative": True})
+        assert patterns[2:] == ["grid", "ring"]
         assert calls[0] == [{"x": x, "y": y} for y in (-28, 28) for x in (-48, 48)]
         for point, (x, y) in zip(calls[1], [(11, 2), (1, 12), (-9, 2), (1, -8)], strict=True):
             assert point == pytest.approx({"x": x, "y": y})
@@ -285,6 +295,10 @@ async def test_mechanical_solid(profile, record_testsuite_property):
         if profile == "circle":
             record_testsuite_property("bridge_implementation", status["bridge_implementation"])
             record_testsuite_property("nx_version", status["nx_version"])
+            record_testsuite_property(
+                "hole_mode",
+                "associative" if os.getenv("NX_MCP_ENABLE_PATTERNS") == "1" else "independent",
+            )
         created = await _call(client, "nx_create_part", {"path": path, "units": "mm"})
         try:
             if profile in ("unite", "subtract", "intersect"):
@@ -331,15 +345,25 @@ async def test_mechanical_solid(profile, record_testsuite_property):
                 assert (await _call(client, "nx_measure_volume", body))["volume"] == pytest.approx(
                     96000, abs=1e-3
                 )
+                associative = os.getenv("NX_MCP_ENABLE_PATTERNS") == "1"
                 if profile == "grid":
-                    holes = await _call(client, "nx_grid_holes", dict(body, **grid))
+                    holes = await _call(
+                        client, "nx_grid_holes", dict(body, **grid, associative=associative)
+                    )
                 else:
                     holes = await _call(
                         client,
                         "nx_ring_holes",
-                        dict(body, center={"x": 0, "y": 0}, pitch_radius=26, count=4, diameter=9),
+                        dict(
+                            body,
+                            center={"x": 0, "y": 0},
+                            pitch_radius=26,
+                            count=4,
+                            diameter=9,
+                            associative=associative,
+                        ),
                     )
-                assert len({h["id"] for h in holes["objects"]}) == 4
+                assert len({h["id"] for h in holes["objects"]}) == (2 if associative else 4)
                 expected -= 810 * math.pi
             if profile in ("fillet", "chamfer"):
                 for corner, size in [({"x": 60, "y": 40}, 81), ({"x": 60, "y": 0}, 5)]:
@@ -387,3 +411,72 @@ async def test_mechanical_solid(profile, record_testsuite_property):
             current = (await _call(client, "nx_status", {}))["active_part"]
             assert current and current["part_id"] == created["part"]["part_id"]
             await _call(client, "nx_close_part", {"save": False})
+
+
+@pytest.mark.fake_nx
+@pytest.mark.parametrize("failure", [None, "volume", "position", "boundary", "missing_api"])
+def test_native_pattern_checks_measured_result(tmp_path, monkeypatch, failure):
+    executor = NXOpenExecutor(FakeSession(), FAKE_NXOPEN, "test", Workspace(tmp_path))
+    positions = [{"x": 0, "y": 0}, {"x": 10, "y": 0}]
+    created = []
+    part = SimpleNamespace(Features=[SimpleNamespace(Tag=42)])
+
+    def create(*args):
+        created.append(args)
+        return 42
+
+    def face(tag):
+        if not created:
+            return (22,)
+        x = 0 if tag == 1 or failure == "position" else 10
+        return 16, (x, 0, 0), (0, 0, 1), [0, 0, 0, 0, 0, 10], 2, 0, 0
+
+    modl = SimpleNamespace(AskFaceData=face)
+    if failure != "missing_api":
+        modl.CreateLinearIset = create
+    uf = SimpleNamespace(GetUFSession=lambda: SimpleNamespace(Modeling=modl))
+    monkeypatch.setitem(sys.modules, "NXOpen.UF", SimpleNamespace(UFSession=uf))
+    body = SimpleNamespace(GetFaces=lambda: [SimpleNamespace(Tag=1), SimpleNamespace(Tag=2)])
+    monkeypatch.setattr(executor, "_mechanical_body", lambda _: (part, body))
+    monkeypatch.setattr(executor, "_part_id", lambda _: "part")
+    monkeypatch.setattr(executor.objects, "resolve", lambda *a, **k: SimpleNamespace(Tag=41))
+    monkeypatch.setattr(executor, "_reference", lambda *a: {"id": "array"})
+    monkeypatch.setattr(executor, "_through_hole", lambda *a: {"object": {"id": "seed"}})
+    box = {
+        "min": {"x": -10, "y": -5, "z": 0},
+        "max": {"x": 12 if failure == "boundary" else 20, "y": 5, "z": 10},
+    }
+    monkeypatch.setattr(executor, "_inspect_box", lambda _: box)
+    volumes = iter([3000, 3000 if failure == "volume" else 3000 - 80 * math.pi])
+    monkeypatch.setattr(executor, "_inspect_volume", lambda _: {"volume": next(volumes)})
+    if failure:
+        with pytest.raises(NXToolError):
+            executor._hole_group("body", positions, 4, "grid")
+    else:
+        assert executor._hole_group("body", positions, 4, "grid") == {
+            "objects": [{"id": "seed"}, {"id": "array"}]
+        }
+    assert len(created) == (0 if failure in ("boundary", "missing_api") else 1)
+
+
+@pytest.mark.fake_nx
+def test_pattern_parameters_and_opt_in(tmp_path, monkeypatch):
+    session = FakeSession()
+    executor = NXOpenExecutor(session, FAKE_NXOPEN, "test", Workspace(tmp_path))
+    layout = executor._pattern_parameters
+    grid = [{"x": x, "y": y} for y in (-28, 28) for x in (-48, 48)]
+    assert layout(grid, 9, "grid") == ("2", "96.0", "2", "56.0")
+    ring = [{"x": x, "y": y} for x, y in [(11, 2), (1, 12), (-9, 2), (1, -8)]]
+    assert layout(ring, 9, "ring") == ([1, 2, 0], [0, 0, 1], "4", "90.0")
+    for bad in (grid[:-1], grid[::-1], grid * 2, ring):
+        with pytest.raises(NXToolError):
+            layout(bad, 9, "grid")
+    with pytest.raises(NXToolError):
+        layout(grid, 9, "ring")
+    monkeypatch.setenv("NX_MCP_ENABLE_MECHANICAL", "1")
+    monkeypatch.delenv("NX_MCP_ENABLE_PATTERNS", raising=False)
+    with pytest.raises(NXToolError, match="disabled"):
+        executor.execute(
+            "nx_hole_group", {"body_id": "id", "centers": grid, "diameter": 9, "pattern": "grid"}
+        )
+    assert session.next_mark == 1

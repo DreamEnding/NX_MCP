@@ -58,6 +58,8 @@ namespace NxMcp.GuiBridge
                 row.Milliseconds = elapsed.ElapsedMilliseconds;
                 return row;
             }
+
+            internal bool Finished { get { return !elapsed.IsRunning; } }
         }
 
         private readonly List<Entry> entries = new List<Entry>();
@@ -67,6 +69,29 @@ namespace NxMcp.GuiBridge
 
         // A hint to refresh the panel only. Manual NX edits are outside this history.
         internal int Revision { get { lock (entries) return revision; } }
+
+        internal void ClearFinished()
+        {
+            lock (entries) entries.RemoveAll(entry => entry.Finished);
+        }
+
+        internal string Diagnostics()
+        {
+            int pending = 0, unknown = 0, completed = 0, failed = 0, late = 0;
+            foreach (Row row in Snapshot())
+            {
+                switch (row.Phase)
+                {
+                    case "Queued": case "Waiting": case "Running": pending++; break;
+                    case "Unknown": unknown++; break;
+                    case "Completed": completed++; break;
+                    default: failed++; break;
+                }
+                if (row.TimedOut && row.Phase != "Unknown") late++;
+            }
+            return string.Format("bridge=csharp_gui\r\npending={0}\r\nunknown={1}\r\ncompleted={2}\r\nfailed={3}\r\nlate={4}",
+                pending, unknown, completed, failed, late);
+        }
 
         internal Entry Begin(string method)
         {

@@ -35,8 +35,7 @@ The tool does not accept library paths, formulas, thread specifications or
 native tags. Each successful call has its own undo step. Requery IDs after
 rollback or undo. For manual selection see [Drill a selected top face](gui-bridge.md#drill-a-selected-top-face).
 
-Groups contain 2–16 independent native holes under one undo mark. They do
-not create associative Pattern features. A failure rolls back the group.
+By default groups contain 2–16 independent native holes under one undo mark. A failure rolls back the group.
 For example, use origin (−48, −28), two columns, two rows, pitches 96 and
 56, and diameter 9 for the four-hole fixture. Check its volume after creation.
 
@@ -111,3 +110,16 @@ Window reopen, normal undo, refusal after saving or adding a user feature,
 stale selection rejection and selected-face drilling passed on NX 2506.4021
 in `build/gui-panel-d3591eee-e979-446a-8e43-37d3445286c0/gui-check.txt`.
 The six batch undo cases passed in `build/p4-20261226-160207/result.txt`.
+
+## Experimental associative arrays
+
+Grid and ring tools default to independent holes. For a dedicated experimental
+run enable `NX_MCP_ENABLE_PATTERNS=1` on both processes alongside mechanical
+mode, and request `associative=true`. Use a plain plate with the default WCS.
+The two returned objects identify the seed and native instance set. Geometry
+checks cover volume loss and the position, axis, diameter and depth of each
+cut. Missing UF wrappers or failed checks abort the group without falling
+back to independent cuts. Repeat the mechanical suite with this flag in a
+fresh workspace. Inspect the feature tree and change the seed diameter to
+check propagation. Python wrapper availability and actual NX behavior still
+need validation. Keep this option off during release acceptance.

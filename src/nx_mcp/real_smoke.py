@@ -8,6 +8,7 @@ import json
 import math
 import os
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -17,14 +18,67 @@ from mcp.client.stdio import StdioServerParameters
 from nx_mcp.workspace import Workspace
 
 
+class OutcomeUnknown(RuntimeError):
+    """The runner must leave the disposable part for manual inspection."""
+
+
+class NotStarted(RuntimeError):
+    """The bridge explicitly confirmed a retryable request never ran."""
+
+
+class StepBudget:
+    def __init__(self, client: Client, *, steps: int = 32, seconds: float = 300) -> None:
+        self.client = client
+        self.remaining = steps
+        self.deadline = time.monotonic() + seconds
+        self.unknown = False
+        self.retries = 0
+
+    async def call(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        if self.unknown:
+            raise OutcomeUnknown("Inspect the previous request before continuing")
+        if self.remaining <= 0 or time.monotonic() >= self.deadline:
+            raise RuntimeError("Acceptance step or time budget exhausted")
+        self.remaining -= 1
+        try:
+            return await _call(self.client, name, arguments)
+        except NotStarted:
+            if self.retries:
+                raise
+            self.retries += 1
+            await asyncio.sleep(0.25)
+            return await self.call(name, arguments)
+        except (OutcomeUnknown, OSError, asyncio.CancelledError):
+            self.unknown = True
+            raise
+
+
 async def _call(client: Client, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-    result = await client.call_tool(name, arguments)
+    try:
+        result = await client.call_tool(name, arguments)
+    except OSError:
+        raise
+    except Exception as error:
+        raise OutcomeUnknown(f"{name} lost its reply. Inspect the disposable part.") from error
     if result.is_error:
         text = getattr(result.content[0], "text", None) if result.content else None
         message = text if isinstance(text, str) else "unknown error"
+        try:
+            payload = json.loads(message)
+        except ValueError:
+            payload = {}
+        details = payload.get("details") if isinstance(payload, dict) else None
+        if isinstance(details, dict) and details.get("execution_state") == "unknown":
+            raise OutcomeUnknown(f"{name} outcome unknown. Inspect the disposable part.")
+        if (
+            isinstance(details, dict)
+            and details.get("execution_state") == "not_started"
+            and payload.get("retryable") is True
+        ):
+            raise NotStarted(f"{name} not started: {message}")
         raise RuntimeError(f"{name} failed: {message}")
     if result.structured_content is None:
-        raise RuntimeError(f"{name} returned no structured content")
+        raise OutcomeUnknown(f"{name} returned no structured content")
     return result.structured_content
 
 
@@ -76,7 +130,8 @@ async def run_iteration(
     expected_part, expected_step = _iteration_paths(workspace, prefix, index)
     part_path = f"{prefix}/run-{index:02d}.prt"
     step_path = f"{prefix}/run-{index:02d}.stp"
-    status = await _call(client, "nx_status", {})
+    budget = StepBudget(client)
+    status = await budget.call("nx_status", {})
     if not status["connected"]:
         raise RuntimeError("NX bridge reports disconnected")
 
@@ -85,13 +140,12 @@ async def run_iteration(
     owned_part_id = None
     measurements = {}
     try:
-        created = await _call(client, "nx_create_part", {"path": part_path, "units": "mm"})
+        created = await budget.call("nx_create_part", {"path": part_path, "units": "mm"})
         owned_part_id = created["part"]["part_id"]
-        before = await _call(client, "nx_list_bodies", {})
-        sketch = await _call(client, "nx_create_sketch", {"plane": "XY", "name": "PROFILE"})
+        before = await budget.call("nx_list_bodies", {})
+        sketch = await budget.call("nx_create_sketch", {"plane": "XY", "name": "PROFILE"})
         sketch_id = sketch["object"]["id"]
-        await _call(
-            client,
+        await budget.call(
             "nx_sketch_rectangle",
             {
                 "sketch_id": sketch_id,
@@ -99,49 +153,52 @@ async def run_iteration(
                 "corner2": {"x": 20, "y": 10},
             },
         )
-        await _call(client, "nx_finish_sketch", {"sketch_id": sketch_id})
-        sketches = await _call(client, "nx_list_sketches", {})
+        await budget.call("nx_finish_sketch", {"sketch_id": sketch_id})
+        sketches = await budget.call("nx_list_sketches", {})
         if not any(value["id"] == sketch_id for value in sketches["objects"]):
             raise RuntimeError("Created sketch is absent from the sketch list")
-        extruded = await _call(
-            client,
+        extruded = await budget.call(
             "nx_extrude",
             {"sketch_id": sketch_id, "distance": 12.5, "reverse": False},
         )
-        after = await _call(client, "nx_list_bodies", {})
+        after = await budget.call("nx_list_bodies", {})
+        if len(after["objects"]) != len(before["objects"]) + 1:
+            raise RuntimeError("Extrude did not add exactly one body")
         if os.environ.get("NX_MCP_ENABLE_INSPECTION") == "1":
             body_id = extruded["body"]["id"]
             if before["objects"] or [body["id"] for body in after["objects"]] != [body_id]:
                 raise RuntimeError("Expected exactly one body matching the extrude")
-            box = await _call(client, "nx_get_bounding_box", {"body_id": body_id})
-            volume = await _call(client, "nx_measure_volume", {"body_id": body_id})
+            box = await budget.call("nx_get_bounding_box", {"body_id": body_id})
+            volume = await budget.call("nx_measure_volume", {"body_id": body_id})
             _verify_block(box, volume)
             measurements = {"bounding_box": box, "volume": volume}
-        features = await _call(client, "nx_list_features", {})
+        features = await budget.call("nx_list_features", {})
         if not any(value["id"] == extruded["feature"]["id"] for value in features["objects"]):
             raise RuntimeError("Created extrude is absent from the feature list")
-        await _call(client, "nx_fit_view", {})
-        exported = await _call(client, "nx_export_step", {"path": step_path})
+        await budget.call("nx_fit_view", {})
+        exported = await budget.call("nx_export_step", {"path": step_path})
         exported_path = Workspace(workspace).ensure_inside(workspace / exported["path"])
         if exported_path != expected_step:
             raise RuntimeError("STEP export returned an unexpected path")
         _verify_file(exported_path)
         _verify_step_solid(exported_path)
-        await _call(client, "nx_undo", {})
-        after_undo = await _call(client, "nx_list_bodies", {})
-        await _call(client, "nx_save_part", {})
-        await _call(client, "nx_close_part", {"save": False})
+        await budget.call("nx_undo", {})
+        after_undo = await budget.call("nx_list_bodies", {})
+        if len(after_undo["objects"]) != len(before["objects"]):
+            raise RuntimeError("Undo did not restore the original body count")
+        await budget.call("nx_save_part", {})
+        await budget.call("nx_close_part", {"save": False})
         owned_part_id = None
         _verify_file(expected_part)
-        reopened = await _call(client, "nx_open_part", {"path": part_path})
+        reopened = await budget.call("nx_open_part", {"path": part_path})
         owned_part_id = reopened["part"]["part_id"]
-        reopened_bodies = await _call(client, "nx_list_bodies", {})
+        reopened_bodies = await budget.call("nx_list_bodies", {})
         if len(reopened_bodies["objects"]) != len(before["objects"]):
             raise RuntimeError("Reopened part body count differs from the saved model")
-        await _call(client, "nx_close_part", {"save": False})
+        await budget.call("nx_close_part", {"save": False})
         owned_part_id = None
     except Exception:
-        if owned_part_id is not None:
+        if owned_part_id is not None and not budget.unknown:
             try:
                 current = (await _call(client, "nx_status", {})).get("active_part")
                 if current is not None and current["part_id"] == owned_part_id:
@@ -163,15 +220,9 @@ async def run_iteration(
             )
         raise
 
-    if len(after["objects"]) != len(before["objects"]) + 1:
-        raise RuntimeError("Extrude did not add exactly one body")
-    if len(after_undo["objects"]) != len(before["objects"]):
-        raise RuntimeError(
-            "Undo did not restore the original body count "
-            f"(before={len(before['objects'])}, after_undo={len(after_undo['objects'])})"
-        )
     return {
         "iteration": index,
+        "automatic_retries": budget.retries,
         "nx_version": status["nx_version"],
         "bridge_implementation": status["bridge_implementation"],
         "feature_id": extruded["feature"]["id"],
@@ -183,24 +234,23 @@ async def run_iteration(
 async def run_line_profile(client: Client, workspace: Path, prefix: str) -> None:
     """Prove four line calls produce an extrudable closed profile through MCP."""
     part_path, step_path = _iteration_paths(workspace, f"{prefix}/line", 1)
-    if (await _call(client, "nx_status", {}))["active_part"] is not None:
+    budget = StepBudget(client)
+    if (await budget.call("nx_status", {}))["active_part"] is not None:
         raise RuntimeError("Line acceptance requires no existing work part")
     owned_part_id = None
     failed = False
     try:
-        created = await _call(
-            client,
+        created = await budget.call(
             "nx_create_part",
             {"path": part_path.relative_to(workspace).as_posix(), "units": "mm"},
         )
         owned_part_id = created["part"]["part_id"]
-        before = await _call(client, "nx_list_bodies", {})
-        sketch = await _call(client, "nx_create_sketch", {"plane": "XY"})
+        before = await budget.call("nx_list_bodies", {})
+        sketch = await budget.call("nx_create_sketch", {"plane": "XY"})
         sketch_id = sketch["object"]["id"]
         corners = ((0, 0), (20, 0), (20, 10), (0, 10))
         for start, end in zip(corners, corners[1:] + corners[:1], strict=True):
-            line = await _call(
-                client,
+            line = await budget.call(
                 "nx_sketch_line",
                 {
                     "sketch_id": sketch_id,
@@ -210,13 +260,13 @@ async def run_line_profile(client: Client, workspace: Path, prefix: str) -> None
             )
             if line["object"]["kind"] != "curve" or line["object"]["part_id"] != owned_part_id:
                 raise RuntimeError("Line returned an unexpected object reference")
-        await _call(client, "nx_finish_sketch", {"sketch_id": sketch_id})
-        await _call(client, "nx_extrude", {"sketch_id": sketch_id, "distance": 12.5})
-        after = await _call(client, "nx_list_bodies", {})
+        await budget.call("nx_finish_sketch", {"sketch_id": sketch_id})
+        await budget.call("nx_extrude", {"sketch_id": sketch_id, "distance": 12.5})
+        after = await budget.call("nx_list_bodies", {})
         if len(after["objects"]) != len(before["objects"]) + 1:
             raise RuntimeError("Line profile did not add exactly one solid body")
-        exported = await _call(
-            client, "nx_export_step", {"path": step_path.relative_to(workspace).as_posix()}
+        exported = await budget.call(
+            "nx_export_step", {"path": step_path.relative_to(workspace).as_posix()}
         )
         if Workspace(workspace).ensure_inside(exported["path"]) != step_path:
             raise RuntimeError("Line profile export returned an unexpected path")
@@ -226,7 +276,7 @@ async def run_line_profile(client: Client, workspace: Path, prefix: str) -> None
         failed = True
         raise
     finally:
-        if owned_part_id is not None:
+        if owned_part_id is not None and not budget.unknown:
             try:
                 current = (await _call(client, "nx_status", {}))["active_part"]
                 if current is None or current["part_id"] != owned_part_id:

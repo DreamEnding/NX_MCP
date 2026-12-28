@@ -97,7 +97,8 @@ namespace NxMcp.GuiBridge
                 else if (state == PanelMeasurement.Fail) failed++;
                 else if (state != PanelMeasurement.Skipped) invalid++;
             }
-            verdict.Text = string.Format(UiText.Pick(
+            verdict.Text = PanelMeasurement.Verdict(reading.Length, passed, failed) + "  ·  " +
+                string.Format(UiText.Pick(
                 "测量快照    {0} 项通过    {1} 项超差    {2} 项未核对",
                 "Snapshot    {0} passed    {1} failed    {2} skipped"),
                 passed, failed, reading.Length - passed - failed);

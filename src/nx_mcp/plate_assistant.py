@@ -112,6 +112,47 @@ def parse(response: dict[str, Any], draft: dict[str, str] | None = None) -> dict
     return {field: result[field] or previous.get(field, "") for field in fields}
 
 
+def review_sources(prompt: str, result: dict[str, str], previous: dict[str, str]) -> dict[str, str]:
+    """Only attribute explicit, independently converted field/value pairs."""
+    labels = {
+        "length": "长度?|length",
+        "width": "宽度?|width",
+        "thickness": "厚度?|thickness",
+        "diameter": "孔径|直径|diameter|Ø",
+        "margin": "孔心边距|边距|margin",
+    }
+    factors = {
+        "mm": "1",
+        "毫米": "1",
+        "cm": "10",
+        "厘米": "10",
+        "inch": "25.4",
+        "in": "25.4",
+        "英寸": "25.4",
+    }
+    sources = {}
+    for field, value in result.items():
+        if not value:
+            continue
+        if value == previous.get(field):
+            sources[field] = "unchanged"
+            continue
+        sources[field] = "proposal"
+        pattern = (
+            rf"(?:^|[\s,，;；])(?:{labels[field]})\s*[:：=]?\s*"
+            rf"([0-9]{{1,16}}(?:\.[0-9]{{1,14}})?)\s*({'|'.join(factors)})"
+            r"(?=\s*(?:$|[,，;；。]))"
+        )
+        pairs = re.findall(pattern, prompt, re.IGNORECASE)
+        if len(pairs) == 1:
+            number, unit = pairs[0]
+            factor = factors[unit.lower()]
+            if Decimal(number) * Decimal(factor) == Decimal(value):
+                suffix = "" if factor == "1" else f" → {value} mm"
+                sources[field] = f"{number} {unit}{suffix}"
+    return sources
+
+
 def propose(
     base: str,
     model: str,
@@ -172,7 +213,12 @@ def main() -> None:
     try:
         request = json.load(sys.stdin)
         english = request.get("language") == "en"
-        result = propose(**request)
+        result: dict[str, Any] = dict(propose(**request))
+        if not request.get("test"):
+            previous = request.get("draft") or {}
+            result["sources"] = review_sources(request["prompt"], result, previous)
+            if "diameter" in previous and "diameter" not in result:
+                result["removed_holes"] = True
     except HTTPError as error:
         result = {
             "error": f"HTTP {error.code}. Check the URL, model and API key."

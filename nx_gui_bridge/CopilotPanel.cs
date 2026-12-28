@@ -213,7 +213,31 @@ namespace NxMcp.GuiBridge
             inventory.Width = TextRenderer.MeasureText(inventory.Text, Font).Width + 24;
             inventory.Enabled = false;
             inventory.Click += ShowInventory;
-            tools.Controls.AddRange(new Control[] { title, inventory, errors });
+            var diagnostics = new Button { Text = UiText.Pick("诊断", "Diagnostics"),
+                Dock = DockStyle.Right, AutoSize = true };
+            diagnostics.Click += delegate {
+                var source = displayedHistory;
+                if (source == null) return;
+                using (var view = new Form { Text = diagnostics.Text,
+                    StartPosition = FormStartPosition.CenterParent, Size = new Size(420, 300) })
+                {
+                    var snapshot = new TextBox { Multiline = true, ReadOnly = true,
+                        Dock = DockStyle.Fill, Text = source.Diagnostics() };
+                    var clear = new Button { Dock = DockStyle.Bottom, AutoSize = true,
+                        Text = UiText.Pick("清除已结束调用与文件记录", "Clear finished calls and file history") };
+                    clear.Click += delegate {
+                        var dispatcher = BridgeHost.Dispatcher;
+                        if (dispatcher == null || dispatcher.History != source) return;
+                        dispatcher.PanelExecutor.ClearFileHistory();
+                        source.ClearFinished();
+                        snapshot.Text = source.Diagnostics();
+                        ShowHistory(BridgeHost.Dispatcher);
+                    };
+                    view.Controls.AddRange(new Control[] { snapshot, clear });
+                    view.ShowDialog(this);
+                }
+            };
+            tools.Controls.AddRange(new Control[] { title, inventory, diagnostics, errors });
             calls.Dock = DockStyle.Fill;
             calls.View = System.Windows.Forms.View.Details;
             calls.FullRowSelect = true;
@@ -268,6 +292,22 @@ namespace NxMcp.GuiBridge
                         }
                         catch (Exception error) { MessageBox.Show(view, error.Message); }
                     };
+                    var save = new Button { Dock = DockStyle.Bottom, AutoSize = true,
+                        Text = UiText.Pick("保存当前快照为文本", "Save displayed snapshot as text") };
+                    save.Click += delegate {
+                        string warning = UiText.Pick(
+                            "快照可能包含表达式、部件名称和本次会话中其他部件的文件路径。保存到工作区部件旁，保留至手动删除，不能用于恢复模型。继续？",
+                            "The displayed text may contain equations, part names and paths for other parts in this session. Save beside the work part until manually deleted? This file cannot restore a model.");
+                        if (MessageBox.Show(view, warning, save.Text, MessageBoxButtons.OKCancel,
+                            MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
+                        try
+                        {
+                            string path = dispatcher.RunPanelCommand(() => dispatcher.PanelExecutor.SaveInventory(owner, snapshot));
+                            MessageBox.Show(view, path, save.Text);
+                        }
+                        catch (Exception error) { MessageBox.Show(view, error.Message); }
+                    };
+                    view.Controls.Add(save);
                     view.Controls.Add(copy);
                     view.ShowDialog(this);
                 }
@@ -335,6 +375,7 @@ namespace NxMcp.GuiBridge
 
         private static string Phase(string phase)
         {
+            if (phase == "Unknown") return UiText.Pick("执行结果未知", "Outcome unknown");
             if (UiText.English) return phase;
             switch (phase)
             {
@@ -342,8 +383,7 @@ namespace NxMcp.GuiBridge
                 case "Waiting": return UiText.Pick("等待 NX", "Waiting for NX");
                 case "Running": return "执行中";
                 case "Completed": return "已完成";
-                case "Unknown": return "结果未知";
-                case "Stopped": return "已停止";
+                case "Stopped": return UiText.Pick("已停止", "Stopped");
                 case "Unavailable": return "不可用";
                 case "Not started (timeout)": return "排队超时，未执行";
                 case "Failed": return "失败";
@@ -478,6 +518,13 @@ namespace NxMcp.GuiBridge
             try
             {
                 double[] values;
+                if (count == 2 && bodies[0] != null && bodies[1] != null &&
+                    (bodies[0].IsOccurrence || bodies[1].IsOccurrence))
+                {
+                    ClearReading();
+                    result.Text = CheckInterference(work, bodies[0], bodies[1]);
+                    return;
+                }
                 result.Text = PanelMeasurement.Read(work, bodies, out values);
                 if (values == null) ClearReading();
                 else
@@ -493,6 +540,33 @@ namespace NxMcp.GuiBridge
                 result.Text = UiText.Pick("NX 测量失败，错误码 ", "NX measurement failed. Error code ") + error.ErrorCode;
                 BridgeHost.Log("Copilot measurement: " + error.ErrorCode);
             }
+        }
+
+        private static string CheckInterference(Part work, Body first, Body second)
+        {
+            string unavailable = UiText.Pick("干涉未验证，请选择当前装配中两个不同的实体实例。",
+                "Interference unverified. Select two distinct solid occurrences in the current assembly.");
+            if (work != Session.GetSession().Parts.Display || first.Tag == second.Tag ||
+                !first.IsOccurrence || !second.IsOccurrence || !first.IsSolidBody || !second.IsSolidBody ||
+                first.OwningPart != work || second.OwningPart != work) return unavailable;
+            var check = work.AnalysisManager.CreateSimpleInterferenceObject();
+            try
+            {
+                check.InterferenceType = NXOpen.GeometricAnalysis.SimpleInterference.InterferenceMethod.InterferingFaces;
+                check.FirstBody.Value = first;
+                check.SecondBody.Value = second;
+                switch (check.PerformCheck())
+                {
+                    case NXOpen.GeometricAnalysis.SimpleInterference.Result.NoInterference:
+                        return UiText.Pick("选中实体间无干涉", "No interference between selected solids");
+                    case NXOpen.GeometricAnalysis.SimpleInterference.Result.InterferenceExists:
+                        return UiText.Pick("选中实体存在干涉", "Interference detected between selected solids");
+                    case NXOpen.GeometricAnalysis.SimpleInterference.Result.OnlyEdgesOrFacesInterfere:
+                        return UiText.Pick("仅边或面接触", "Edge or face contact only");
+                    default: return unavailable;
+                }
+            }
+            finally { check.Destroy(); }
         }
 
         private void RefreshPanel(object sender, EventArgs args)
@@ -515,7 +589,11 @@ namespace NxMcp.GuiBridge
                     UFSession uf = UFSession.GetUFSession();
                     if (uf.Ui.LockUgAccess(UFConstants.UF_UI_FROM_CUSTOM) == UFConstants.UF_UI_LOCK_SET)
                     {
-                        try { ReadModel(dispatcher.History.Revision, sender == measure); }
+                        try
+                        {
+                            ReadModel(dispatcher.History.Revision, sender == measure);
+                            timer.Interval = 750;
+                        }
                         finally { uf.Ui.UnlockUgAccess(UFConstants.UF_UI_FROM_CUSTOM); }
                         return;
                     }
@@ -526,7 +604,7 @@ namespace NxMcp.GuiBridge
             }
             catch (Exception error)
             {
-                timer.Stop();
+                timer.Interval = 5000;
                 BridgeHost.Log("Copilot refresh: " + error.Message);
                 Unavailable(UiText.Pick("读取失败，请点击刷新重试", "Could not read NX data. Click Refresh stats to retry."));
                 refresh.Enabled = true;

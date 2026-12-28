@@ -53,6 +53,7 @@ def harness(tmp_path_factory):
             str(compiler),
             "/nologo",
             "/langversion:5",
+            "/utf8output",
             "/target:exe",
             f"/out:{exe}",
             str(extracted),

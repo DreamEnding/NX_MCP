@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from pathlib import Path
 from typing import Annotated, Any, Literal, Protocol
 
@@ -282,18 +283,18 @@ def create_certified_server(
             )
 
         async def hole_group(
-            body_id: str, centers: list[Point2D], diameter: float
+            body_id: str, centers: list[Point2D], diameter: float, pattern: str
         ) -> ObjectListResult:
-            return ObjectListResult(
-                **await call(
-                    "nx_hole_group",
-                    {
-                        "body_id": body_id,
-                        "centers": [p.model_dump() for p in centers],
-                        "diameter": diameter,
-                    },
-                )
-            )
+            args: dict[str, Any] = {
+                "body_id": body_id,
+                "centers": [p.model_dump() for p in centers],
+                "diameter": diameter,
+            }
+            if pattern:
+                if os.getenv("NX_MCP_ENABLE_PATTERNS") != "1":
+                    raise MCPToolError("Experimental associative patterns are disabled")
+                args["pattern"] = pattern
+            return ObjectListResult(**await call("nx_hole_group", args))
 
         @mcp.tool(annotations=write)
         async def nx_grid_holes(
@@ -304,8 +305,9 @@ def create_certified_server(
             pitch_x: Annotated[float, Field(ge=0, allow_inf_nan=False)],
             pitch_y: Annotated[float, Field(ge=0, allow_inf_nan=False)],
             diameter: Annotated[float, Field(gt=0, allow_inf_nan=False)],
+            associative: bool = False,
         ) -> ObjectListResult:
-            """Drill 2–16 independent through holes as one undo step. First center and positive XY pitches in absolute mm."""
+            """Drill 2–16 holes in absolute mm. Experimental associative mode returns seed and pattern."""
             if (
                 not 2 <= rows * columns <= 16
                 or (columns > 1 and pitch_x <= diameter)
@@ -317,7 +319,7 @@ def create_certified_server(
                 for j in range(rows)
                 for i in range(columns)
             ]
-            return await hole_group(body_id, centers, diameter)
+            return await hole_group(body_id, centers, diameter, "grid" if associative else "")
 
         @mcp.tool(annotations=write)
         async def nx_ring_holes(
@@ -326,8 +328,9 @@ def create_certified_server(
             pitch_radius: Annotated[float, Field(gt=0, allow_inf_nan=False)],
             count: Annotated[int, Field(ge=2, le=16)],
             diameter: Annotated[float, Field(gt=0, allow_inf_nan=False)],
+            associative: bool = False,
         ) -> ObjectListResult:
-            """Drill evenly spaced through holes starting at absolute +X in mm. One undo step."""
+            """Drill evenly spaced through holes starting at absolute +X in mm. Experimental associative mode returns seed and pattern."""
             if 2 * pitch_radius * math.sin(math.pi / count) <= diameter:
                 raise MCPToolError("Ring holes must not overlap or touch")
             centers = [
@@ -337,7 +340,7 @@ def create_certified_server(
                 )
                 for i in range(count)
             ]
-            return await hole_group(body_id, centers, diameter)
+            return await hole_group(body_id, centers, diameter, "ring" if associative else "")
 
         @mcp.tool(annotations=write)
         async def nx_revolve_solid(sketch_id: str, axis: Literal["x", "y"]) -> ExtrudeResult:

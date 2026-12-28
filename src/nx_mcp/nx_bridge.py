@@ -246,6 +246,11 @@ class NXOpenExecutor:
                 "NX_INVALID_ARGUMENT", "Require radius > 0 and 0 <= start < end <= 360"
             )
         if "centers" in values:
+            pattern = values["pattern"]
+            if pattern not in ("", "grid", "ring") or (
+                pattern and os.getenv("NX_MCP_ENABLE_PATTERNS") != "1"
+            ):
+                raise NXToolError("NX_INVALID_ARGUMENT", "Unsupported or disabled pattern")
             centers = values["centers"]
             if not isinstance(centers, list) or not 2 <= len(centers) <= 16:
                 raise NXToolError("NX_INVALID_ARGUMENT", "Expected 2 to 16 hole centers")
@@ -254,6 +259,8 @@ class NXOpenExecutor:
                     raise NXToolError("NX_INVALID_ARGUMENT", "Each center must contain x and y")
                 self._number(center["x"])
                 self._number(center["y"])
+            if pattern:
+                self._pattern_parameters(centers, values["diameter"], pattern)
         points = {}
         for field in ("start", "end", "corner1", "corner2", "center", "corner"):
             if field in values:
@@ -465,13 +472,92 @@ class NXOpenExecutor:
         return {"object": self._reference(feature, "feature", part, kind)}
 
     def _hole_group(
-        self, body_id: str, centers: list[dict[str, Any]], diameter: float
+        self, body_id: str, centers: list[dict[str, Any]], diameter: float, pattern: str = ""
     ) -> dict[str, Any]:
+        if pattern:
+            return self._pattern_holes(body_id, centers, diameter, pattern)
         return {
             "objects": [
                 self._through_hole(body_id, center, diameter)["object"] for center in centers
             ]
         }
+
+    @staticmethod
+    def _pattern_parameters(centers, diameter, pattern):
+        points = [(float(c["x"]), float(c["y"])) for c in centers]
+        n = len(points)
+        if any(math.dist(p, q) <= diameter for i, p in enumerate(points) for q in points[:i]):
+            raise NXToolError("NX_INVALID_ARGUMENT", "Pattern holes touch or overlap")
+        x, y = points[0]
+        if pattern == "grid":
+            cols = sum(py == y for _, py in points)
+            rows = n // cols
+            dx = points[1][0] - x if cols > 1 else 1.0
+            dy = points[cols][1] - y if rows > 1 else 1.0
+            if cols * rows != n or dx <= 0 or dy <= 0:
+                raise NXToolError("NX_INVALID_ARGUMENT", "Invalid grid")
+            expected = [(x + i * dx, y + j * dy) for j in range(rows) for i in range(cols)]
+            params = (str(cols), str(dx), str(rows), str(dy))
+        else:
+            cx = sum(px / n for px, _ in points)
+            cy = sum(py / n for _, py in points)
+            radius = x - cx
+            expected = [
+                (cx + radius * math.cos(math.tau * i / n), cy + radius * math.sin(math.tau * i / n))
+                for i in range(n)
+            ]
+            params = ([cx, cy, 0.0], [0.0, 0.0, 1.0], str(n), str(360.0 / n))
+        if any(not math.dist(p, q) <= 1e-6 for p, q in zip(points, expected, strict=True)):
+            raise NXToolError("NX_INVALID_ARGUMENT", "Irregular pattern")
+        return params
+
+    def _pattern_holes(self, body_id, centers, diameter, pattern):
+        from NXOpen.UF import UFSession
+
+        modl = UFSession.GetUFSession().Modeling
+        create = getattr(
+            modl, "CreateLinearIset" if pattern == "grid" else "CreateCircularIset", None
+        )
+        if create is None:
+            raise NXToolError("NX_API_ERROR", "Native pattern API unavailable on this build")
+        params = self._pattern_parameters(centers, diameter, pattern)
+        part, body = self._mechanical_body(body_id)
+        box = self._inspect_box(body_id)
+        low, high = box["min"], box["max"]
+        if any(
+            not low[a] + diameter / 2 < c[a] < high[a] - diameter / 2 for c in centers for a in "xy"
+        ):
+            raise NXToolError("NX_INVALID_ARGUMENT", "Pattern crosses plate boundary")
+        if any(modl.AskFaceData(f.Tag)[0] != 22 for f in body.GetFaces()):
+            raise NXToolError("NX_INVALID_ARGUMENT", "Pattern requires a plain plate")
+        before = self._inspect_volume(body_id)["volume"]
+        seed = self._through_hole(body_id, centers[0], diameter)["object"]
+        feature = self.objects.resolve(
+            seed["id"], expected_kind="feature", part_id=self._part_id(part)
+        )
+        tag = create(0, *params, [feature.Tag])
+        array = next((f for f in part.Features if f.Tag == tag), None)
+        removed = before - self._inspect_volume(body_id)["volume"]
+        target = len(centers) * math.pi * (diameter / 2) ** 2 * (high["z"] - low["z"])
+        if array is None or not math.isclose(removed, target, abs_tol=1e-3, rel_tol=0):
+            raise NXToolError("NX_INVALID_ARGUMENT", "Pattern feature or volume mismatch")
+        found = set()
+        for face in body.GetFaces():
+            kind, point, axis, bounds, radius, _, _ = modl.AskFaceData(face.Tag)
+            if kind != 16:
+                continue
+            if (
+                abs(axis[2]) > 1 - 1e-8
+                and abs(radius * 2 - diameter) <= 1e-6
+                and abs(bounds[2] - low["z"]) <= 1e-6
+                and abs(bounds[5] - high["z"]) <= 1e-6
+            ):
+                for i, c in enumerate(centers):
+                    if math.hypot(point[0] - c["x"], point[1] - c["y"]) <= 1e-6:
+                        found.add(i)
+        if len(found) != len(centers):
+            raise NXToolError("NX_INVALID_ARGUMENT", "Pattern hole verification failed")
+        return {"objects": [seed, self._reference(array, "feature", part, "Hole pattern")]}
 
     def _through_hole(
         self, body_id: str, center: dict[str, Any], diameter: float

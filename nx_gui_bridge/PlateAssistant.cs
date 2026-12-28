@@ -186,6 +186,30 @@ namespace NxMcp.GuiBridge
             else reply += UiText.Pick("无孔。", "No holes. ");
             reply += missing.Count == 0 ? UiText.Pick("可继续修改或查看方案。", "Edit the draft or review the plan.") :
                 UiText.Pick("请补充", "Please specify ") + string.Join(UiText.Pick("、", ", "), missing) + UiText.Pick("。", ".");
+            var sources = result["sources"] as Dictionary<string, object>;
+            foreach (var field in draft)
+            {
+                if (field.Value == "") continue;
+                string source = (string)sources[field.Key];
+                if (source == "unchanged") source = UiText.Pick("沿用上轮", "Unchanged");
+                else if (source == "proposal") source = UiText.Pick("模型提案，请核对", "Model proposal, check value");
+                else source = UiText.Pick("原文 ", "Input ") + source;
+                string label = field.Key;
+                if (!UiText.English)
+                {
+                    switch (field.Key)
+                    {
+                        case "length": label = "长度"; break;
+                        case "width": label = "宽度"; break;
+                        case "thickness": label = "厚度"; break;
+                        case "diameter": label = "孔径"; break;
+                        case "margin": label = "孔心边距"; break;
+                    }
+                }
+                reply += "\r\n" + label + "  " + field.Value + " mm  ·  " + source;
+            }
+            if (!draft.ContainsKey("diameter") && result.ContainsKey("removed_holes"))
+                reply += UiText.Pick("\r\n模型提案：移除四角孔，请核对。", "\r\nReview proposed hole removal.");
             history.AppendText(UiText.Pick(
                 "\r\n\r\n你   ",
                 "\r\n\r\nYou   ") + prompt.Text.Trim() + UiText.Pick(

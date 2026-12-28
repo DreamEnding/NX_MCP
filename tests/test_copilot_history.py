@@ -49,6 +49,20 @@ class HistoryTests
         Check(fresh.Id == outcome.Id && fresh.SessionId != outcome.SessionId, "restart identity");
         Check(outcome.SessionId.Length == 32, "local session ID");
         Check(history.Revision == 1, "late result invalidates previous counts once");
+        var safe = new CallHistory();
+        safe.Begin("nx_secret").Update("private/path.prt");
+        var live = safe.Begin("nx_export_step");
+        live.Update("Unknown");
+        var report = safe.Diagnostics();
+        Check(report.Contains("unknown=1") && report.Contains("failed=1"), "outcome counts");
+        Check(!report.Contains("secret") && !report.Contains("private") &&
+            !report.Contains(outcome.SessionId), "aggregate only");
+        safe.ClearFinished();
+        Check(safe.Snapshot().Length == 1 && safe.Snapshot()[0].TimedOut, "preserve pending");
+        live.Update("Completed");
+        Check(safe.Diagnostics().Contains("late=1"), "late completion");
+        safe.ClearFinished();
+        Check(safe.Snapshot().Length == 0 && safe.Revision == 2, "clear without revision loss");
         var failed = history.Begin("nx_create_part");
         failed.Update("NX_API_ERROR");
         Check(history.Snapshot(true)[0].Phase == "NX_API_ERROR", "failure code");

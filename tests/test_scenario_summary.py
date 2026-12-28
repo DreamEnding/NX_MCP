@@ -25,6 +25,28 @@ def test_summary_counts_errors_and_skips_without_exposing_logs():
     assert report["first_pass_rate"] == pytest.approx(report["passed"] / len(PROFILES))
     assert report["model_calls"] == 0
     assert "private" not in str(report)
+    assert report["handoff_rate"] == pytest.approx(3 / len(PROFILES))
+    assert report["final_pass_rate"] == report["first_pass_rate"]
+    assert report["false_successes"] is None
+
+
+@pytest.mark.parametrize("change", ["ambiguous", "unknown", "duplicate", "count", "overflow"])
+def test_summary_never_certifies_ambiguous_evidence(change):
+    root = suite()
+    if change == "ambiguous":
+        ET.SubElement(root[1], "failure")
+        ET.SubElement(root[1], "skipped")
+    elif change == "unknown":
+        ET.SubElement(root[1], "unknown")
+    elif change == "duplicate":
+        root[0].append(root[0][0])
+    elif change == "overflow":
+        root[1].set("time", "1e308")
+        root[2].set("time", "1e308")
+    else:
+        root.set("failures", "1")
+    with pytest.raises(ValueError):
+        summarize(root, "2506.4021")
 
 
 @pytest.mark.parametrize("change", ["missing", "duplicate", "bridge", "build", "time"])

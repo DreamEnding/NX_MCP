@@ -8,6 +8,89 @@ import pytest
 from nx_mcp.real_smoke import run, run_iteration
 
 
+@pytest.mark.asyncio
+async def test_step_budget_never_replays_unknown_results(monkeypatch):
+    from nx_mcp import real_smoke
+
+    client = SafetyClient()
+    runner = real_smoke.StepBudget(client, steps=1, seconds=10)
+    await runner.call("nx_status", {})
+    with pytest.raises(RuntimeError, match="budget"):
+        await runner.call("nx_create_part", {})
+    assert client.calls == ["nx_status"]
+
+    runner = real_smoke.StepBudget(client, steps=2, seconds=10)
+    monkeypatch.setattr(real_smoke.time, "monotonic", lambda: runner.deadline)
+    with pytest.raises(RuntimeError, match="budget"):
+        await runner.call("nx_extrude", {})
+    assert client.calls == ["nx_status"]
+
+
+@pytest.mark.asyncio
+async def test_unknown_mutation_does_not_trigger_cleanup(tmp_path):
+    class LostReply(SafetyClient):
+        async def call_tool(self, name, arguments):
+            if name == "nx_create_sketch":
+                self.calls.append(name)
+                raise TimeoutError("lost")
+            return await super().call_tool(name, arguments)
+
+    client = LostReply(fail_at=None)
+    with pytest.raises(TimeoutError):
+        await run_iteration(client, tmp_path, 1)
+    assert client.calls[-1] == "nx_create_sketch"
+
+
+@pytest.mark.asyncio
+async def test_bridge_unknown_blocks_followup_even_with_remaining_steps():
+    from nx_mcp.real_smoke import OutcomeUnknown, StepBudget
+
+    class LostResult:
+        async def call_tool(self, name, arguments):
+            assert name == "nx_extrude"
+            return SimpleNamespace(
+                is_error=True,
+                content=[SimpleNamespace(text='{"details":{"execution_state":"unknown"}}')],
+            )
+
+    budget = StepBudget(LostResult())
+    with pytest.raises(OutcomeUnknown):
+        await budget.call("nx_extrude", {})
+    with pytest.raises(OutcomeUnknown):
+        await budget.call("nx_close_part", {})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "state, retryable, attempts",
+    [
+        ("not_started", True, 2),
+        ("unknown", True, 1),
+        ("not_started", False, 1),
+        ("failed", True, 1),
+    ],
+)
+async def test_retry_requires_positive_nonexecution_evidence(state, retryable, attempts):
+    import json
+
+    from nx_mcp.real_smoke import StepBudget
+
+    class Busy:
+        calls = 0
+
+        async def call_tool(self, name, arguments):
+            self.calls += 1
+            data = {"retryable": retryable, "details": {"execution_state": state}}
+            return SimpleNamespace(is_error=True, content=[SimpleNamespace(text=json.dumps(data))])
+
+    client = Busy()
+    budget = StepBudget(client)
+    with pytest.raises(RuntimeError):
+        await budget.call("nx_extrude", {})
+    assert client.calls == attempts
+    assert budget.remaining == 32 - attempts
+
+
 class NonTextErrorClient:
     async def call_tool(self, name: str, arguments: dict):
         return SimpleNamespace(is_error=True, content=[SimpleNamespace()])

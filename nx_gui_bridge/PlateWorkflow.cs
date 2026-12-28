@@ -60,20 +60,64 @@ namespace NxMcp.GuiBridge
             {
                 Unlock(uf);
                 executing = false;
-                if (callCompleted != null) callCompleted();
+                NotifyCompleted();
             }
         }
     }
 
     internal sealed partial class Executor
     {
+        private readonly Queue<string> fileHistory = new Queue<string>();
+        internal void ClearFileHistory() { fileHistory.Clear(); }
+
+        private void RecordFile(string kind, string path)
+        {
+            fileHistory.Enqueue(DateTime.Now.ToString("s") + "  " + kind + "  " + path);
+            if (fileHistory.Count > 30) fileHistory.Dequeue();
+        }
+
+        internal string SaveInventory(Part expectedPart, string snapshot)
+        {
+            Part work = WorkPart(true);
+            if (!object.ReferenceEquals(work, expectedPart) || !System.IO.Path.IsPathRooted(work.FullPath))
+                throw Invalid(UiText.Pick("请先保存工作部件并刷新快照。", "Save the work part and refresh the snapshot."));
+            string source = workspace.EnsureInside(work.FullPath);
+            string path = workspace.EnsureInside(System.IO.Path.ChangeExtension(source,
+                "history-" + Guid.NewGuid().ToString("N") + ".txt"));
+            using (var stream = new System.IO.FileStream(path, System.IO.FileMode.CreateNew,
+                System.IO.FileAccess.Write, System.IO.FileShare.None))
+            using (var writer = new System.IO.StreamWriter(stream, Encoding.UTF8))
+                writer.Write(snapshot);
+            RecordFile(UiText.Pick("只读快照", "Read-only snapshot"), path);
+            return path;
+        }
+
         internal string ModelInventory(Part expectedPart)
         {
             Part work = WorkPart(true);
             if (!object.ReferenceEquals(work, expectedPart))
                 throw Invalid(UiText.Pick("工作部件已切换，请刷新。", "Work part changed. Refresh first."));
             var report = new StringBuilder();
-            report.AppendLine(work.Leaf + "  ·  " + DateTime.Now.ToString("HH:mm:ss"));
+            report.AppendLine(work.Leaf + "  ·  " + DateTime.Now.ToString("s"));
+            if (fileHistory.Count != 0)
+            {
+                report.AppendLine(UiText.Pick("本次会话的文件操作（所有部件，撤销建模不会删除文件）",
+                    "Session file operations (all parts, files survive geometry undo)"));
+                foreach (var entry in fileHistory) report.AppendLine(entry);
+            }
+            var root = work.ComponentAssembly.RootComponent;
+            if (root != null)
+            {
+                report.AppendLine(UiText.Pick("装配结构（当前可读层级，未核验干涉）",
+                    "Assembly structure (available nodes, interference unverified)"));
+                AppendComponents(report, root, 0);
+            }
+            foreach (var sketch in work.Sketches.ToArray())
+            {
+                int remaining;
+                var status = sketch.GetStatus(out remaining);
+                report.AppendLine(sketch.Name + "  " + status + UiText.Pick("  自由度 ", "  DOF ") + remaining);
+            }
             if (plateTask != null && plateTask.After.Matches(work))
             {
                 report.AppendLine(UiText.Pick("本次底板 · 已核验的修改", "Current plate · verified changes"));
@@ -101,6 +145,34 @@ namespace NxMcp.GuiBridge
                     "  →  " + string.Join(", ", users));
             }
             return report.ToString();
+        }
+
+        private static void AppendComponents(StringBuilder report, NXOpen.Assemblies.Component node, int depth)
+        {
+            report.Append(' ', depth * 2).Append(node.DisplayName);
+            if (depth > 0)
+            {
+                try
+                {
+                    var dof = node.GetDegreesOfFreedom();
+                    if (dof.Result == NXOpen.Assemblies.DegreesOfFreedomResult.Success)
+                        report.AppendFormat(UiText.Pick("  平移 {0}  旋转 {1}", "  Translation {0}  Rotation {1}"),
+                            dof.NumTranslational, dof.NumRotational);
+                    else report.Append(UiText.Pick("  自由度未验证", "  DOF unverified"));
+                }
+                catch (NXException) { report.Append(UiText.Pick("  自由度未验证", "  DOF unverified")); }
+            }
+            report.AppendLine();
+            if (depth == 32 || report.Length > 64000)
+            {
+                report.AppendLine(UiText.Pick("…结构已截断", "…structure truncated"));
+                return;
+            }
+            foreach (var child in node.GetChildren())
+            {
+                AppendComponents(report, child, depth + 1);
+                if (report.Length > 64000) break;
+            }
         }
 
         internal sealed class PlateState
@@ -299,6 +371,8 @@ namespace NxMcp.GuiBridge
                 if (plan.Linked) LinkPlate(work, ResolveSketch(Result("sketch_id", sketch), work), plan);
                 FinishSketch(Result("sketch_id", sketch));
                 Extrude(Result("sketch_id", sketch, "distance", plan.Z, "reverse", false, "linked_plate", plan.Linked));
+                work.Features.ToArray().OfType<NXOpen.Features.Extrude>()
+                    .Single(f => !before.HadFeature(f.Tag)).SetName("Base plate extrusion");
                 if (plan.Diameter > 0 && !plan.Linked) DrillHoles(work.Bodies.ToArray().Single(), plan);
                 bodies = work.Bodies.ToArray();
                 report = VerifyPlate(work, bodies, plan);
@@ -319,6 +393,17 @@ namespace NxMcp.GuiBridge
             catch (Exception error)
             {
                 Rollback(mark, error, id);
+                try
+                {
+                    if (!before.Matches(work) || work.Bodies.ToArray().Length != 0 ||
+                        work.Sketches.ToArray().Length != 0) throw Invalid("Model changed");
+                }
+                catch
+                {
+                    unsafeParts.Add(id);
+                    throw Invalid(UiText.Pick("创建失败，恢复未验证，已禁止写入。请检查部件。",
+                        "Creation failed. Recovery unverified. Writes blocked. Inspect the part."));
+                }
                 throw Invalid(UiText.Pick("底板创建失败，已回滚。", "Plate creation failed. Rolled back. ") + error.Message);
             }
             try { work.ModelingViews.WorkView.Fit(); }
@@ -408,12 +493,28 @@ namespace NxMcp.GuiBridge
             suggest.Dock = DockStyle.Top;
             suggest.Height = action.Height;
             suggest.Click += delegate {
+                if (editing)
+                {
+                    var culture = System.Globalization.CultureInfo.InvariantCulture;
+                    length.Text = confirmed.X.ToString("R", culture);
+                    width.Text = confirmed.Y.ToString("R", culture);
+                    thickness.Text = confirmed.Z.ToString("R", culture);
+                    diameter.Text = confirmed.Diameter > 0 ? confirmed.Diameter.ToString("R", culture) : "";
+                    margin.Text = confirmed.Diameter > 0 ? confirmed.Margin.ToString("R", culture) : "";
+                    length.ReadOnly = width.ReadOnly = thickness.ReadOnly = true;
+                    diameter.ReadOnly = margin.ReadOnly = true;
+                    editing = false;
+                    suggest.Text = UiText.Pick("修改底板尺寸", "Edit plate dimensions");
+                    action.Text = UiText.Pick("撤销本次底板", "Undo plate");
+                    info.Text = UiText.Pick("已取消改参，未修改模型。", "Changes canceled. Model unchanged.");
+                    return;
+                }
                 if (undo)
                 {
                     editing = true;
                     length.ReadOnly = width.ReadOnly = thickness.ReadOnly = false;
                     diameter.ReadOnly = margin.ReadOnly = false;
-                    suggest.Enabled = false;
+                    suggest.Text = UiText.Pick("取消改参", "Cancel changes");
                     action.Text = UiText.Pick("核对修改", "Review changes");
                     info.Text = UiText.Pick("修改尺寸后核对差异。撤销会移除整块底板。",
                         "Edit dimensions, then review. Undo removes the entire plate.");
@@ -591,7 +692,14 @@ namespace NxMcp.GuiBridge
                 info.ForeColor = Color.Firebrick;
                 info.Text = error.Message;
             }
-            finally { if (!IsDisposed) action.Enabled = true; }
+            finally
+            {
+                if (!IsDisposed)
+                {
+                    action.Enabled = true;
+                    if (editing) suggest.Enabled = true;
+                }
+            }
         }
     }
 }

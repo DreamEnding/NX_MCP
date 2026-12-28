@@ -510,3 +510,32 @@ reopening of a review copy. These were development runs at dirty base
 reference lists resource bar side preferences, which do not establish a
 supported way to host an arbitrary docked panel. WebView2Loader presence
 alone does not demonstrate docking or an installed compatible runtime.
+
+## Reviewing Copilot results
+
+**Diagnostics** displays aggregate counts for the last 30 external calls.
+Clearing finished calls also clears session file history. Pending calls,
+undo state and files survive. Late results count toward completed or failed
+calls. An unknown outcome requires inspection before continuing. Target
+checks only pass when every row passes. A partial check stays unverified
+unless a known mismatch already fails the snapshot.
+
+**Expressions** shows sketch status, assembly structure, component degrees
+of freedom and up to 30 file operations from this session. Select two solid
+occurrences in the displayed assembly and click **Measure** to check that
+pair for interference. These assembly reads await live verification.
+Saving the visible snapshot creates a unique text file beside the workspace
+part. It can contain equations and paths from other parts. Keep it private.
+It is a read-only history record and cannot restore geometry. Undo leaves
+the snapshot, exported STEP files and saved review copies in place.
+
+Plate chat labels unchanged dimensions, explicit unit matches and proposed
+values. Review changes before confirming. Cancel changes restores the last
+confirmed form values without modifying NX.
+
+Run `python examples/plate_dxf.py drawing.dxf` for offline dimension review.
+The reader accepts a narrow ASCII DXF subset up to 1 MiB, with explicit
+inch or mm units, one closed four-vertex rectangular XY LWPOLYLINE and zero
+or four equal CIRCLE entities at symmetric corner offsets. It assumes length
+along X and width along Y. Review the resulting mm values manually and
+supply thickness. The reader neither contacts a provider nor opens NX.

@@ -54,6 +54,7 @@ namespace NxMcp.GuiBridge
                 }
                 File.Move(stage, destination);
                 staged = false;
+                RecordFile(UiText.Pick("检查副本", "Review copy"), destination);
                 return destination;
             }
             finally { if (staged) File.Delete(stage); }

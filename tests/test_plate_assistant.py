@@ -15,6 +15,20 @@ def answer(arguments):
     return {"choices": [{"message": {"tool_calls": [{"type": "function", "function": function}]}}]}
 
 
+def test_review_sources_are_field_specific_and_conservative():
+    draft = {"length": "25.4", "width": "60", "thickness": "10", "margin": "8"}
+    previous = {"length": "20", "width": "60", "thickness": "8", "diameter": "4"}
+    assert assistant.review_sources("长 1 inch，厚度 10 mm", draft, previous) == {
+        "length": "1 inch → 25.4 mm",
+        "width": "unchanged",
+        "thickness": "10 mm",
+        "margin": "proposal",
+    }
+    for text in ("长 2 cm", "长 1 inch，长 2 cm", "长 1 inchx", "长 1 inch + 3 mm"):
+        assert assistant.review_sources(text, draft, previous)["length"] == "proposal"
+    assert assistant.review_sources("width: 6 cm", draft, {})["width"] == "6 cm → 60 mm"
+
+
 def test_extract_complete_and_incomplete():
     proposal = {"length": 120, "width": 80.5, "thickness": None, "supported": True}
     assert assistant.parse(answer(proposal)) == {"length": "120", "width": "80.5", "thickness": ""}

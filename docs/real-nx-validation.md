@@ -369,3 +369,13 @@ or the entire workspace. Keep generated CAD files local to the disposable
 workspace. Once the runner is reliable, make this
 workflow a required release/branch gate in the repository settings; the normal
 hosted CI deliberately excludes `real_nx` because it cannot provide Siemens NX.
+
+## Acceptance budgets and interruption
+
+The standard block and line-profile runners allow 32 workflow calls and
+five minutes per case, checked between calls. An explicit retryable
+`not_started` response permits one retry per case. The runner waits for
+in-flight NXOpen operations. A lost reply or unknown execution state stops
+the case without closing the part. Inspect NX before continuing. For known
+failures, ownership checks and cleanup are outside the workflow budget.
+The standard block report records the number of automatic retries.

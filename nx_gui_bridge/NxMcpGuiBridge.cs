@@ -781,7 +781,7 @@ namespace NxMcp.GuiBridge
             Add("nx_add_arc", AddArc, "sketch_id", "center", "radius", "start_deg", "end_deg");
             Add("nx_through_hole", ThroughHole, "body_id", "center", "diameter");
             Add("nx_finish_edge", FinishEdge, "body_id", "corner", "kind", "size");
-            Add("nx_hole_group", HoleGroup, "body_id", "centers", "diameter");
+            Add("nx_hole_group", HoleGroup, "body_id", "centers", "diameter", Opt("pattern", ""));
             Add("nx_revolve_solid", RevolveSolid, "sketch_id", "axis");
             Add("nx_combine_solids", CombineSolids, "body_id", "other_body_id", "operation");
             Add("nx_sketch_rectangle", SketchRectangle, "sketch_id", "corner1", "corner2");
@@ -966,6 +966,9 @@ namespace NxMcp.GuiBridge
             var points = new Dictionary<string, double[]>();
             if (values.ContainsKey("centers"))
             {
+                CheckChoice(values, "pattern", "", "grid", "ring");
+                if ((string)values["pattern"] != "" && Environment.GetEnvironmentVariable("NX_MCP_ENABLE_PATTERNS") != "1")
+                    throw Invalid("Experimental patterns disabled");
                 var centers = values["centers"] as List<object>;
                 if (centers == null || centers.Count < 2 || centers.Count > 16)
                     throw Invalid("Expected 2 to 16 hole centers");
@@ -977,6 +980,8 @@ namespace NxMcp.GuiBridge
                     Number(center["x"]);
                     Number(center["y"]);
                 }
+                if ((string)values["pattern"] != "")
+                    PatternLayout(centers, Number(values["diameter"]), (string)values["pattern"], Tag.Null);
             }
             CheckChoice(values, "kind", "fillet", "chamfer");
             if (values.ContainsKey("size") && Number(values["size"]) <= 0)
@@ -1318,6 +1323,7 @@ namespace NxMcp.GuiBridge
 
         private Dictionary<string, object> HoleGroup(Dictionary<string, object> values)
         {
+            if ((string)values["pattern"] != "") return PatternHoles(values);
             var holes = new List<object>();
             foreach (object center in (List<object>)values["centers"])
             {
@@ -1325,6 +1331,96 @@ namespace NxMcp.GuiBridge
                 holes.Add(ThroughHole(hole)["object"]);
             }
             return Result("objects", holes);
+        }
+
+        // A null seed validates the layout before the undo mark is created.
+        private static Tag PatternLayout(List<object> points, double diameter, string kind, Tag seed)
+        {
+            int n = points.Count, cols = 0;
+            double x = Coordinate(points[0], "x"), y = Coordinate(points[0], "y");
+            double cx = 0, cy = 0;
+            foreach (var p in points)
+            {
+                if (Coordinate(p, "y") == y) cols++;
+                cx += Coordinate(p, "x") / n;
+                cy += Coordinate(p, "y") / n;
+            }
+            int rows = n / cols;
+            double dx = cols > 1 ? Coordinate(points[1], "x") - x : 1;
+            double dy = rows > 1 ? Coordinate(points[cols], "y") - y : 1;
+            bool grid = kind == "grid";
+            if (grid && (cols * rows != n || dx <= 0 || dy <= 0)) throw Invalid("Invalid grid");
+            for (int i = 0; i < n; i++)
+            {
+                double angle = 2 * Math.PI * i / n;
+                double px = Coordinate(points[i], "x"), py = Coordinate(points[i], "y");
+                double ex = grid ? x + i % cols * dx : cx + (x - cx) * Math.Cos(angle);
+                double ey = grid ? y + i / cols * dy : cy + (x - cx) * Math.Sin(angle);
+                if (!(Math.Pow(px - ex, 2) + Math.Pow(py - ey, 2) <= 1e-12))
+                    throw Invalid("Irregular pattern");
+                for (int j = 0; j < i; j++)
+                    if (Math.Pow(px - Coordinate(points[j], "x"), 2) +
+                        Math.Pow(py - Coordinate(points[j], "y"), 2) <= diameter * diameter)
+                        throw Invalid("Pattern holes touch or overlap");
+            }
+            if (seed == Tag.Null) return Tag.Null;
+            var modl = UFSession.GetUFSession().Modl;
+            var culture = CultureInfo.InvariantCulture;
+            Tag result;
+            if (grid)
+                modl.CreateLinearIset(0, cols.ToString(culture), dx.ToString("R", culture),
+                    rows.ToString(culture), dy.ToString("R", culture), new[] { seed }, out result);
+            else
+                modl.CreateCircularIset(0, new[] { cx, cy, 0.0 }, new[] { 0.0, 0.0, 1.0 },
+                    n.ToString(culture), (360.0 / n).ToString("R", culture), new[] { seed }, out result);
+            return result;
+        }
+
+        private Dictionary<string, object> PatternHoles(Dictionary<string, object> values)
+        {
+            var part = WorkPart(true);
+            var body = MechanicalBody(part, values);
+            var points = (List<object>)values["centers"];
+            double d = Number(values["diameter"]);
+            var box = InspectBox(values);
+            var low = (Dictionary<string, object>)box["min"];
+            var high = (Dictionary<string, object>)box["max"];
+            foreach (var point in points)
+            foreach (var axis in new[] { "x", "y" })
+                if (Coordinate(point, axis) <= (double)low[axis] + d / 2 ||
+                    Coordinate(point, axis) >= (double)high[axis] - d / 2)
+                    throw Invalid("Pattern crosses plate boundary");
+            foreach (var face in body.GetFaces())
+                if (face.SolidFaceType != Face.FaceType.Planar) throw Invalid("Pattern requires a plain plate");
+            double before = (double)InspectVolume(values)["volume"];
+            var hole = ThroughHole(Result("body_id", values["body_id"], "center", points[0], "diameter", d));
+            var seed = (Dictionary<string, object>)hole["object"];
+            var feature = (Feature)objects.Resolve((string)seed["id"], "feature", PartId(part));
+            Tag tag = PatternLayout(points, d, (string)values["pattern"], feature.Tag);
+            double removed = before - (double)InspectVolume(values)["volume"];
+            double target = points.Count * Math.PI * d * d * ((double)high["z"] - (double)low["z"]) / 4;
+            if (tag == Tag.Null || !(Math.Abs(removed - target) <= 1e-3))
+                throw Invalid("Pattern feature or volume mismatch");
+            var found = new HashSet<int>();
+            foreach (var face in body.GetFaces())
+            {
+                int type, normal;
+                double r, extra;
+                var p = new double[3];
+                var axis = new double[3];
+                var bounds = new double[6];
+                UFSession.GetUFSession().Modl.AskFaceData(face.Tag, out type, p, axis, bounds, out r, out extra, out normal);
+                if (type == 16 && Math.Abs(axis[2]) > 1 - 1e-8 && Math.Abs(2*r - d) <= 1e-6 &&
+                    Math.Abs(bounds[2] - (double)low["z"]) <= 1e-6 && Math.Abs(bounds[5] - (double)high["z"]) <= 1e-6)
+                    for (int i = 0; i < points.Count; i++)
+                        if (Math.Pow(p[0] - Coordinate(points[i], "x"), 2) +
+                            Math.Pow(p[1] - Coordinate(points[i], "y"), 2) <= 1e-12) found.Add(i);
+            }
+            if (found.Count != points.Count) throw Invalid("Pattern hole verification failed");
+            foreach (Feature array in part.Features)
+                if (array.Tag == tag)
+                    return Result("objects", new List<object> { seed, Reference(array, "feature", part, "Hole pattern") });
+            throw Invalid("Native pattern not found");
         }
 
         private Dictionary<string, object> ThroughHole(Dictionary<string, object> values)
@@ -1571,6 +1667,9 @@ namespace NxMcp.GuiBridge
                 {
                     File.Move(staging, destination);
                 }
+#if COPILOT
+                RecordFile("STEP", destination);
+#endif
             }
             finally
             {
@@ -2151,6 +2250,11 @@ namespace NxMcp.GuiBridge
                 pending.State = CallState.Done;
             }
             pending.Done.Set();
+            NotifyCompleted();
+        }
+
+        private void NotifyCompleted()
+        {
             if (callCompleted != null)
             {
                 try

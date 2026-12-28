@@ -30,6 +30,11 @@ def summarize(root: ET.Element, build: str) -> dict:
     properties = {
         item.get("name"): item.get("value") for item in root.findall("properties/property")
     }
+    if len(properties) != len(root.findall("properties/property")):
+        raise ValueError("Duplicate suite properties")
+    mode = properties.get("hole_mode", "independent")
+    if mode not in ("independent", "associative"):
+        raise ValueError("Unknown hole mode")
     bridge = properties.get("bridge_implementation")
     if bridge not in ("python_batch", "csharp_gui"):
         raise ValueError("Missing or unknown bridge")
@@ -46,19 +51,36 @@ def summarize(root: ET.Element, build: str) -> dict:
         duration = float(case.get("time", "nan"))
         if not math.isfinite(duration) or duration < 0:
             raise ValueError("Invalid case duration")
-        status = next(
-            (s for s in ("error", "failure", "skipped") if case.find(s) is not None), "passed"
-        )
+        outcomes = [
+            node.tag for node in case if node.tag not in ("system-out", "system-err", "properties")
+        ]
+        if len(outcomes) > 1 or set(outcomes) - {"error", "failure", "skipped"}:
+            raise ValueError("Ambiguous case outcome")
+        status = outcomes[0] if outcomes else "passed"
         rows[name[1]] = {"status": status, "seconds": duration}
     if set(rows) != set(PROFILES):
         raise ValueError("Incomplete mechanical suite")
+    counts = {"tests": len(rows)}
+    for key, outcome in (("errors", "error"), ("failures", "failure"), ("skipped", "skipped")):
+        counts[key] = sum(row["status"] == outcome for row in rows.values())
+    if any(key in root.attrib and int(root.attrib[key]) != n for key, n in counts.items()):
+        raise ValueError("Suite totals disagree with cases")
+    seconds = sum(row["seconds"] for row in rows.values())
+    if not math.isfinite(seconds):
+        raise ValueError("Invalid total duration")
     passed = sum(row["status"] == "passed" for row in rows.values())
     return {
         "nx_build": build,
         "bridge": bridge,
         "passed": passed,
         "first_pass_rate": passed / len(rows),
-        "seconds": round(sum(row["seconds"] for row in rows.values()), 3),
+        "workflow": "mechanical",
+        "hole_mode": mode,
+        "model_version": None,
+        "final_pass_rate": passed / len(rows),
+        "handoff_rate": (len(rows) - passed) / len(rows),
+        "false_successes": None,
+        "seconds": round(seconds, 3),
         "model_calls": 0,
         "model_cost": 0,
         "automatic_retries": 0,
