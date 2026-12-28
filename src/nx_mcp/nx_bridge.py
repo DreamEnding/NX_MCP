@@ -519,7 +519,7 @@ class NXOpenExecutor:
             modl, "CreateLinearIset" if pattern == "grid" else "CreateCircularIset", None
         )
         if create is None:
-            raise NXToolError("NX_API_ERROR", "Native pattern API unavailable on this build")
+            create = self._native_pattern_creator(pattern)
         params = self._pattern_parameters(centers, diameter, pattern)
         part, body = self._mechanical_body(body_id)
         box = self._inspect_box(body_id)
@@ -632,6 +632,74 @@ class NXOpenExecutor:
             "NX_INVALID_ARGUMENT", "Hole axis, position, diameter or depth check failed"
         )
 
+    def _uf_library(self):
+        import ctypes as c
+
+        root = Path(self.session.GetEnvironmentVariableValue("UGII_BASE_DIR"))
+        if os.name != "nt" or not root.is_absolute():
+            raise NXToolError("NX_API_ERROR", "Windows NX installation required")
+        return c.CDLL(str(root / "NXBIN" / "libufun.dll"))
+
+    def _native_pattern_creator(self, pattern):
+        # NX 2506 Python omits both instance-set wrappers. Resolve before cutting the seed.
+        import ctypes as c
+
+        lib = self._uf_library()
+        grid = pattern == "grid"
+        try:
+            allocate = lib.UF_MODL_create_list
+            insert = lib.UF_MODL_put_list_item
+            release = lib.UF_MODL_delete_list
+            create = lib.UF_MODL_create_linear_iset if grid else lib.UF_MODL_create_circular_iset
+        except AttributeError as error:
+            raise NXToolError(
+                "NX_API_ERROR", "Native pattern API unavailable on this build"
+            ) from error
+
+        allocate.argtypes = release.argtypes = [c.POINTER(c.c_void_p)]
+        insert.argtypes = [c.c_void_p, c.c_uint]
+        xyz = c.c_double * 3
+        first = c.c_char_p if grid else xyz
+        create.argtypes = [
+            c.c_int,
+            first,
+            first,
+            c.c_char_p,
+            c.c_char_p,
+            c.c_void_p,
+            c.POINTER(c.c_uint),
+        ]
+        for function in (allocate, insert, release, create):
+            function.restype = c.c_int
+
+        def check(code):
+            if code:
+                raise NXToolError("NX_API_ERROR", "Native pattern operation failed", nx_code=code)
+
+        def build(method, a, b, count, spacing, seeds):
+            features = c.c_void_p()
+            result = c.c_uint()
+            check(allocate(c.byref(features)))
+            try:
+                check(insert(features, seeds[0]))
+                check(
+                    create(
+                        method,
+                        a.encode("ascii") if grid else xyz(*a),
+                        b.encode("ascii") if grid else xyz(*b),
+                        count.encode("ascii"),
+                        spacing.encode("ascii"),
+                        features,
+                        c.byref(result),
+                    )
+                )
+            finally:
+                cleanup = release(c.byref(features))
+            check(cleanup)
+            return result.value
+
+        return build
+
     def _simple_hole(
         self,
         center: tuple[float, float, float],
@@ -643,10 +711,7 @@ class NXOpenExecutor:
         # NX 2506 exposes UF_MODL_create_simple_hole in .NET but omits the Python wrapper.
         import ctypes as c
 
-        root = Path(self.session.GetEnvironmentVariableValue("UGII_BASE_DIR"))
-        if os.name != "nt" or not root.is_absolute():
-            raise NXToolError("NX_API_ERROR", "Windows NX installation required for simple holes")
-        create = c.CDLL(str(root / "NXBIN" / "libufun.dll")).UF_MODL_create_simple_hole
+        create = self._uf_library().UF_MODL_create_simple_hole
         xyz = c.c_double * 3
         create.argtypes = [
             xyz,

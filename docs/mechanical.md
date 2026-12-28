@@ -118,8 +118,9 @@ run enable `NX_MCP_ENABLE_PATTERNS=1` on both processes alongside mechanical
 mode, and request `associative=true`. Use a plain plate with the default WCS.
 The two returned objects identify the seed and native instance set. Geometry
 checks cover volume loss and the position, axis, diameter and depth of each
-cut. Missing UF wrappers or failed checks abort the group without falling
+cut. If the Python instance-set wrappers are unavailable, the Windows bridge
+uses the matching UF functions in NXBIN/libufun.dll. Missing native APIs
+or failed checks abort the group without falling
 back to independent cuts. Repeat the mechanical suite with this flag in a
 fresh workspace. Inspect the feature tree and change the seed diameter to
-check propagation. Python wrapper availability and actual NX behavior still
-need validation. Keep this option off during release acceptance.
+check propagation. The NX 2506.4021 Python runtime lacks both instance-set wrappers. Keep this option off during release acceptance.

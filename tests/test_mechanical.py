@@ -434,6 +434,8 @@ def test_native_pattern_checks_measured_result(tmp_path, monkeypatch, failure):
     modl = SimpleNamespace(AskFaceData=face)
     if failure != "missing_api":
         modl.CreateLinearIset = create
+    else:
+        monkeypatch.setattr(executor, "_uf_library", lambda: SimpleNamespace())
     uf = SimpleNamespace(GetUFSession=lambda: SimpleNamespace(Modeling=modl))
     monkeypatch.setitem(sys.modules, "NXOpen.UF", SimpleNamespace(UFSession=uf))
     body = SimpleNamespace(GetFaces=lambda: [SimpleNamespace(Tag=1), SimpleNamespace(Tag=2)])
@@ -480,3 +482,47 @@ def test_pattern_parameters_and_opt_in(tmp_path, monkeypatch):
             "nx_hole_group", {"body_id": "id", "centers": grid, "diameter": 9, "pattern": "grid"}
         )
     assert session.next_mark == 1
+
+
+@pytest.mark.fake_nx
+@pytest.mark.parametrize("pattern", ["grid", "ring"])
+@pytest.mark.parametrize("failure", [None, "insert", "create"])
+def test_native_pattern_fallback_releases_uf_list(tmp_path, monkeypatch, pattern, failure):
+    import ctypes
+    from unittest.mock import Mock
+
+    executor = NXOpenExecutor(FakeSession(), FAKE_NXOPEN, "test", Workspace(tmp_path))
+    lib = Mock()
+    monkeypatch.setattr(executor, "_uf_library", lambda: lib)
+
+    def allocate(pointer):
+        ctypes.cast(pointer, ctypes.POINTER(ctypes.c_void_p))[0] = 123
+        return 0
+
+    def create(method, *args):
+        assert method == 0 and args[-2].value == 123
+        if pattern == "grid":
+            assert args[:4] == (b"2", b"96.0", b"2", b"56.0")
+        else:
+            assert list(args[0]) == [1, 2, 0] and list(args[1]) == [0, 0, 1]
+            assert args[2:4] == (b"4", b"90.0")
+        ctypes.cast(args[-1], ctypes.POINTER(ctypes.c_uint))[0] = 42
+        return 7 if failure == "create" else 0
+
+    lib.UF_MODL_create_list.side_effect = allocate
+    lib.UF_MODL_put_list_item.return_value = 5 if failure == "insert" else 0
+    lib.UF_MODL_delete_list.return_value = 0
+    native = (
+        lib.UF_MODL_create_linear_iset if pattern == "grid" else lib.UF_MODL_create_circular_iset
+    )
+    native.side_effect = create
+    params = (
+        ("2", "96.0", "2", "56.0") if pattern == "grid" else ([1, 2, 0], [0, 0, 1], "4", "90.0")
+    )
+    if failure:
+        with pytest.raises(NXToolError):
+            executor._native_pattern_creator(pattern)(0, *params, [41])
+    else:
+        assert executor._native_pattern_creator(pattern)(0, *params, [41]) == 42
+    assert native.call_count == (0 if failure == "insert" else 1)
+    lib.UF_MODL_delete_list.assert_called_once()
