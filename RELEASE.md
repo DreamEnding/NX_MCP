@@ -45,7 +45,7 @@ recorded as unavailable checks, never as passing results.
 - [ ] After the matrix above passes, update both `pyproject.toml` and
       `src/nx_mcp/__init__.py` to `0.2.0`, update wheel version assertions in
       `.github/workflows/ci.yml`, and
-      finalize `CHANGELOG.md` and the supported-build documentation.
+      finalize the supported-build documentation.
 - [ ] Commit those final changes, tag the final candidate and rerun the local
       checks and both matrix cells. The final release commit must be the one
       named by both evidence files; an earlier candidate cannot cover new code.

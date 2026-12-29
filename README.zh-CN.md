@@ -262,8 +262,7 @@ C# 桥不支持这些工具。STEP 转 USD 是[独立验证示例](docs/usd-vali
 | 失败与恢复分支 | 有本地故障注入测试；并非所有错误分支都完成了真实 NX 验收 |
 | 旧版工具与 USD 转换 | 不属于默认工具接口，分别有独立验证要求 |
 
-具体版本、日期和验收标准见[真实 NX 验证](docs/real-nx-validation.md)、
-[M1 状态](docs/m1-status.md)、[M2 状态](docs/m2-status.md)和[发布检查清单](RELEASE.md)。
+具体版本、日期和验收标准见[真实 NX 验证](docs/real-nx-validation.md)和[发布检查清单](RELEASE.md)。
 假 NX 测试或 C# 编译成功不能证明原生 CAD 行为已通过验收。
 
 ## 开发
@@ -297,9 +296,8 @@ python -m pytest -q -p no:cacheprovider -m "not real_nx" --cov=nx_mcp --cov-bran
 | [STEP → USD 验证](docs/usd-validation.md) | 独立转换与几何检查 |
 | [查询与测量约定](docs/inspection-contract.md) | 原生单位、绝对坐标包围盒、体积、距离与容差 |
 | [机械特征工具](docs/mechanical.md) | 可选工具、几何适用范围和真实 NX 场景 |
-| [开发路线图](Roadmap.md) | 里程碑、验收证据和发布条件 |
 
-[变更记录](CHANGELOG.md) · [发布检查清单](RELEASE.md) · [安全策略](SECURITY.md) · [MIT 许可证](LICENSE)
+[发布检查清单](RELEASE.md) · [安全策略](SECURITY.md) · [MIT 许可证](LICENSE)
 
 ## Star 历史
 

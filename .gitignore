@@ -22,3 +22,11 @@ venv/
 .coverage
 coverage.xml
 htmlcov/
+
+# Local planning, progress notes and agent instructions
+/CHANGELOG.md
+/Roadmap*.md
+/CLAUDE.md
+/AGENTS.md
+/docs/m1-status.md
+/docs/m2-status.md

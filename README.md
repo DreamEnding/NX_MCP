@@ -296,8 +296,7 @@ Default availability, automated tests and real-NX acceptance are separate claims
 | Failure and recovery paths | Local fault-injection tests; no blanket real-NX acceptance of every error branch |
 | Legacy tools and USD conversion | Outside the default tool surface; separate validation requirements |
 
-See [real-NX validation](docs/real-nx-validation.md), [M1 status](docs/m1-status.md),
-[M2 status](docs/m2-status.md) and the [release checklist](RELEASE.md) for exact
+See [real-NX validation](docs/real-nx-validation.md) and the [release checklist](RELEASE.md) for exact
 builds, dates and acceptance criteria. A fake-NX test or successful C# build does
 not certify native CAD behavior.
 
@@ -332,9 +331,8 @@ adding tools or collecting release evidence.
 | [STEP → USD validation](docs/usd-validation.md) | Independent conversion and geometry checks |
 | [Inspection contract](docs/inspection-contract.md) | Native units, absolute bounds, volume, distance and tolerances |
 | [Mechanical tools](docs/mechanical.md) | Optional tools, supported geometry and real-NX scenarios |
-| [Development roadmap](Roadmap.md) | Milestones, validation evidence and release requirements |
 
-[Changelog](CHANGELOG.md) · [Release checklist](RELEASE.md) · [Security policy](SECURITY.md) · [MIT license](LICENSE)
+[Release checklist](RELEASE.md) · [Security policy](SECURITY.md) · [MIT license](LICENSE)
 
 ## Star History
 

@@ -26,7 +26,7 @@ a reviewed candidate with matching NX2206 GUI evidence.
 
 ## Development validation on NX 2506.4021 (2026-12-27)
 
-The [combined regression](m2-status.md) and [process restart tests](m1-status.md)
+The combined regression and process restart tests
 passed on both development bridges. All evidence was collected from an
 uncommitted tree based on `618da9b`. The release gate still requires the
 same reviewed, clean candidate on Python batch/NX2506 and C# GUI/NX2206.
@@ -67,8 +67,7 @@ The September development tree passed the NX2506 (`2506.4021`) Python batch
 acceptance: 20 block iterations, independent sketch-line validation, negative
 cases and two-process restart. The evidence explicitly records `git_dirty:true`
 at base commit `5a404c9`; it does not certify that base commit or a release tag.
-The C# GUI/NX2206 candidate run remains pending. See
-[M1 status](m1-status.md) for commands, artifacts, local checks and review results.
+The C# GUI/NX2206 candidate run remains pending.
 
 ## Historical full workflow validation
 
@@ -299,9 +298,8 @@ an otherwise successful path still fails acceptance without retrying the close.
 The units tests use the same MCP stdio boundary to create separate metric and
 inch parts. They assert `nx_status.units` before and after save/close/reopen,
 plus `null` without a work part. Each test closes only its confirmed owned part.
-These tests run on either bridge through `tests/test_real_nx.py`; Python/NX2506
-development evidence is recorded in [M2 status](m2-status.md), while GUI units
-acceptance is still pending.
+These tests run on either bridge through `tests/test_real_nx.py`.
+GUI units acceptance is still pending.
 
 The GUI restart test requires no open work part. Follow its two printed
 instructions: first stop the add-in and wait for the test to confirm the
